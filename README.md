@@ -1,99 +1,115 @@
 # Medula
 
-**Keep your Mac awake, queue tasks, route them to the right AI.**  
-
-Medula is a CLI daemon that prevents macOS sleep, manages a priority task queue, intelligently routes tasks across AI providers (OpenAI, Anthropic, Ollama), and monitors system health — all while respecting rate limits.
-
-```
-medula start     Start the daemon
-medula status    System health + daemon status
-medula queue     Manage tasks
-medula provider  Configure AI providers
-```
-
-## Quick Start
+**Persistent session queue for AI assistants.** Keeps your Mac awake, stores prompts, hands them out one at a time.
 
 ```bash
-go install github.com/satvikshrivas/medula@latest
-
-# Add an AI provider
-medula provider add openai --type openai --api-key sk-... --model gpt-4o
-
-# Run a task immediately
-medula queue add "summarize this article" --now
-
-# Start the daemon (keeps Mac awake + processes queue)
-medula start
+medula start                          # daemon mode (keeper + health)
+medula session create "refactor auth"  # returns QID: a3f8c2
+medula session next                    # assistant pulls next task
+medula session complete a3f8c2 -r done # report back
+medula stop                           # release wake lock
 ```
 
-## Features
+## How It Works
 
-| Feature | Status |
-|---------|--------|
-| macOS sleep prevention (caffeinate) | P0 ✓ |
-| Priority task queue (P0/P1/P2) | P0 ✓ |
-| Worker pool (concurrent execution) | P0 ✓ |
-| OpenAI / Anthropic / Ollama providers | P0 ✓ |
-| Smart provider routing | P0 ✓ |
-| System health monitor (CPU/Mem/Disk) | P0 ✓ |
-| Immediate task execution | P0 ✓ |
-| Rate-limit aware scheduling | P1 |
-| Persistent queue storage | P1 |
-| Slack/Discord notifications | P1 |
+Medula is a tool **for** AI assistants, not an AI client itself. It never stores API keys, never calls a model, and doesn't know what runs your tasks.
+
+```
+User → hotkey → assistant creates session → Medula stores in Bolt DB
+                                            ↓
+Assistant is free → pulls next → runs AI work → reports result
+```
+
+### Session Lifecycle
+
+```
+create → pending → next → claimed → complete → done
+                                   → fail → retry (5m / 15m / 45m / ...) → pending
+```
+
+## Install
+
+```bash
+git clone https://github.com/satvikshrivas/medula
+cd medula
+go build -o medula .
+```
+
+Requires Go 1.22+ and macOS (for `caffeinate`).
 
 ## Commands
 
-```
-  start       Start the daemon (keeper + queue workers + health monitor)
-  stop        Stop Medula and release wake lock
-  status      Show daemon status and system health
-  queue
-    add       Add a task to the queue (--now to run immediately)
-    list      List queued tasks
-  provider
-    add       Add/update an AI provider
-    list      List configured providers
-    remove    Remove a provider
-  config
-    show      View full configuration
-    edit      Open config in $EDITOR
-    init      Create default config
-  version     Print version
-```
+### Lifecycle
+| Command | What it does |
+|---------|-------------|
+| `start` | Daemon: keeps Mac awake, monitors health |
+| `stop` | Stop daemon, release wake lock |
+| `recover` | Reset orphaned sessions after a crash |
+| `clean` | Wipe all sessions |
+| `status` | Show daemon + CPU/Mem/Disk health |
+| `version` | Print version |
+
+### Sessions
+| Command | What it does |
+|---------|-------------|
+| `session create <prompt>` | Create session, returns 6-char QID |
+| `session next` | Claim next pending session |
+| `session complete <qid> -r "..."` | Mark completed |
+| `session fail <qid> -e "..."` | Mark failed |
+| `session retry <qid>` | Retry with exponential backoff |
+| `session list` | List all sessions |
+| `session show <qid>` | Show session details |
+
+### Config
+| Command | What it does |
+|---------|-------------|
+| `config show` | Show config |
+| `config set app <name>` | Set default assistant name |
 
 ## Configuration
 
-Auto-created at `~/.config/medula/config.yaml`:
-
-```yaml
-providers:
-  - name: openai
-    type: openai
-    api_key: sk-...
-    model: gpt-4o
-    priority: 0
-    rate_limit: 60
-keeper:
-  enabled: false
-  reason: "Medula session active"
-queue:
-  max_concurrent: 3
-health:
-  interval_seconds: 60
+`~/.config/medula/config.json`:
+```json
+{ "app": "codex" }
 ```
+
+## Persistence
+
+Bolt DB at `~/.config/medula/medula.db`. Survives reboots, crashes, everything.
+
+## Integration
+
+### Codex / Claude Code / Claude Desktop / Open Code
+
+```bash
+# User types a prompt and hits a hotkey → assistant runs:
+medula session create "translate this to french"
+
+# Assistant is free → pulls work:
+medula session next
+
+# Assistant completes the work:
+medula session complete <qid> --result "Voici la traduction..."
+```
+
+No SDK, no library, no API keys. Just shell commands.
 
 ## Architecture
 
 ```
-┌─────────────┐    ┌──────────────┐    ┌─────────────┐
-│   Keeper    │    │  Task Queue   │    │  AI Router  │
-│ (caffeinate)│    │  P0 > P1 > P2│───▶│  select best│
-│             │    │  Worker Pool │    │  provider   │
-└─────────────┘    └──────────────┘    └──────┬──────┘
-                                              │
-              ┌───────────────────────────────┤
-              ▼                ▼              ▼
-        ┌──────────┐    ┌──────────┐    ┌──────────┐
-        │  OpenAI  │    │ Anthropic│    │  Ollama  │
-        └──────────┘    └──────────┘    └──────────┘
+┌──────────────────┐   CLI commands    ┌──────────────────────┐
+│  AI Assistant     │ ──────────────►  │       Medula          │
+│  (owns API keys)  │ ◄──────────────  │  ┌──────────────────┐│
+│                   │   QID + result   │  │  Bolt DB Session  ││
+└──────────────────┘                   │  │  Store            ││
+                                       │  ├──────────────────┤│
+                                       │  │  Keeper (awake)  ││
+                                       │  ├──────────────────┤│
+                                       │  │  Health Monitor  ││
+                                       │  └──────────────────┘│
+                                       └──────────────────────┘
 ```
+
+## License
+
+MIT

@@ -1,0 +1,431 @@
+package session
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"os"
+	"path/filepath"
+	"time"
+
+	"go.etcd.io/bbolt"
+)
+
+func DefaultDBPath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "medula", "medula.db")
+}
+
+type Status string
+
+const (
+	StatusPending   Status = "pending"
+	StatusClaimed   Status = "claimed"
+	StatusCompleted Status = "completed"
+	StatusFailed    Status = "failed"
+)
+
+var RetryDelays = []time.Duration{
+	5 * time.Minute,
+	15 * time.Minute,
+	45 * time.Minute,
+	135 * time.Minute,
+	405 * time.Minute,
+}
+
+var buckets = []string{"sessions", "by_status", "by_app", "meta"}
+
+type Session struct {
+	QID         string     `json:"qid"`
+	Prompt      string     `json:"prompt"`
+	App         string     `json:"app"`
+	Status      Status     `json:"status"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ClaimedAt   *time.Time `json:"claimed_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	Result      string     `json:"result,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	RetryCount  int        `json:"retry_count"`
+	NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
+}
+
+type Store struct {
+	db *bbolt.DB
+}
+
+func NewStore(dbPath string) (*Store, error) {
+	db, err := bbolt.Open(dbPath, 0600, &bbolt.Options{Timeout: 1 * time.Second})
+	if err != nil {
+		return nil, fmt.Errorf("open bolt db: %w", err)
+	}
+
+	if err := db.Update(func(tx *bbolt.Tx) error {
+		for _, name := range buckets {
+			if _, e := tx.CreateBucketIfNotExists([]byte(name)); e != nil {
+				return e
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("init buckets: %w", err)
+	}
+
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) Create(prompt, app string) (*Session, error) {
+	qid, err := generateQID()
+	if err != nil {
+		return nil, fmt.Errorf("generate qid: %w", err)
+	}
+
+	sess := &Session{
+		QID:       qid,
+		Prompt:    prompt,
+		App:       app,
+		Status:    StatusPending,
+		CreatedAt: time.Now(),
+	}
+
+	data, err := json.Marshal(sess)
+	if err != nil {
+		return nil, fmt.Errorf("marshal session: %w", err)
+	}
+
+	if err := s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("sessions"))
+		if b.Get([]byte(qid)) != nil {
+			return fmt.Errorf("qid %s already exists", qid)
+		}
+		if err := b.Put([]byte(qid), data); err != nil {
+			return err
+		}
+		if err := indexStatus(tx, qid, StatusPending); err != nil {
+			return err
+		}
+		if app != "" {
+			if err := indexApp(tx, qid, app); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	return sess, nil
+}
+
+func (s *Store) Next(app string) (*Session, error) {
+	var sess *Session
+
+	if err := s.db.Update(func(tx *bbolt.Tx) error {
+		statusBucket := tx.Bucket([]byte("by_status"))
+		cursor := statusBucket.Cursor()
+
+		prefix := []byte(string(StatusPending) + "/")
+		for k, _ := cursor.Seek(prefix); k != nil && len(k) > len(prefix); k, _ = cursor.Next() {
+			qid := string(k[len(prefix):])
+			sessData := tx.Bucket([]byte("sessions")).Get([]byte(qid))
+			if sessData == nil {
+				continue
+			}
+			var candidate Session
+			if err := json.Unmarshal(sessData, &candidate); err != nil {
+				continue
+			}
+
+			if app != "" && candidate.App != app {
+				continue
+			}
+
+			if candidate.NextRetryAt != nil && time.Now().Before(*candidate.NextRetryAt) {
+				continue
+			}
+
+			candidate.Status = StatusClaimed
+			now := time.Now()
+			candidate.ClaimedAt = &now
+
+			updated, err := json.Marshal(candidate)
+			if err != nil {
+				return err
+			}
+
+			b := tx.Bucket([]byte("sessions"))
+			if err := b.Put([]byte(qid), updated); err != nil {
+				return err
+			}
+
+			if err := removeIndexStatus(tx, qid, StatusPending); err != nil {
+				return err
+			}
+			if err := indexStatus(tx, qid, StatusClaimed); err != nil {
+				return err
+			}
+
+			sess = &candidate
+			return nil
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	return sess, nil
+}
+
+func (s *Store) Complete(qid, result string) (*Session, error) {
+	var sess *Session
+	if err := s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("sessions"))
+		data := b.Get([]byte(qid))
+		if data == nil {
+			return fmt.Errorf("session %s not found", qid)
+		}
+		var s2 Session
+		if err := json.Unmarshal(data, &s2); err != nil {
+			return err
+		}
+		if s2.Status != StatusClaimed {
+			return fmt.Errorf("session %s is %s, not claimed", qid, s2.Status)
+		}
+		s2.Status = StatusCompleted
+		s2.Result = result
+		now := time.Now()
+		s2.CompletedAt = &now
+		updated, err := json.Marshal(s2)
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte(qid), updated); err != nil {
+			return err
+		}
+		removeIndexStatus(tx, qid, StatusClaimed)
+		indexStatus(tx, qid, StatusCompleted)
+		sess = &s2
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+func (s *Store) Fail(qid, errorMsg string) (*Session, error) {
+	var sess *Session
+	if err := s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("sessions"))
+		data := b.Get([]byte(qid))
+		if data == nil {
+			return fmt.Errorf("session %s not found", qid)
+		}
+		var s2 Session
+		if err := json.Unmarshal(data, &s2); err != nil {
+			return err
+		}
+		if s2.Status != StatusClaimed {
+			return fmt.Errorf("session %s is %s, not claimed", qid, s2.Status)
+		}
+		s2.Status = StatusFailed
+		s2.Error = errorMsg
+		now := time.Now()
+		s2.CompletedAt = &now
+		updated, err := json.Marshal(s2)
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte(qid), updated); err != nil {
+			return err
+		}
+		removeIndexStatus(tx, qid, StatusClaimed)
+		indexStatus(tx, qid, StatusFailed)
+		sess = &s2
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+func (s *Store) Retry(qid string) (*Session, error) {
+	var sess *Session
+	if err := s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("sessions"))
+		data := b.Get([]byte(qid))
+		if data == nil {
+			return fmt.Errorf("session %s not found", qid)
+		}
+		var s2 Session
+		if err := json.Unmarshal(data, &s2); err != nil {
+			return err
+		}
+		if s2.Status != StatusClaimed && s2.Status != StatusFailed {
+			return fmt.Errorf("session %s is %s, must be claimed or failed", qid, s2.Status)
+		}
+
+		delayIndex := s2.RetryCount
+		if delayIndex >= len(RetryDelays) {
+			delayIndex = len(RetryDelays) - 1
+		}
+		delay := RetryDelays[delayIndex]
+		nextRetry := time.Now().Add(delay)
+		s2.NextRetryAt = &nextRetry
+		s2.RetryCount++
+
+		s2.Status = StatusPending
+		s2.ClaimedAt = nil
+		s2.CompletedAt = nil
+		s2.Result = ""
+		s2.Error = ""
+
+		updated, err := json.Marshal(s2)
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte(qid), updated); err != nil {
+			return err
+		}
+
+		removeIndexStatus(tx, qid, StatusClaimed)
+		removeIndexStatus(tx, qid, StatusFailed)
+		indexStatus(tx, qid, StatusPending)
+
+		sess = &s2
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+func (s *Store) Get(qid string) (*Session, error) {
+	var sess *Session
+	if err := s.db.View(func(tx *bbolt.Tx) error {
+		data := tx.Bucket([]byte("sessions")).Get([]byte(qid))
+		if data == nil {
+			return fmt.Errorf("session %s not found", qid)
+		}
+		var s2 Session
+		if err := json.Unmarshal(data, &s2); err != nil {
+			return err
+		}
+		sess = &s2
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+func (s *Store) List(app string, status Status) ([]*Session, error) {
+	var sessions []*Session
+	if err := s.db.View(func(tx *bbolt.Tx) error {
+		c := tx.Bucket([]byte("sessions")).Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var s2 Session
+			if err := json.Unmarshal(v, &s2); err != nil {
+				continue
+			}
+			if app != "" && s2.App != app {
+				continue
+			}
+			if status != "" && s2.Status != status {
+				continue
+			}
+			sessions = append(sessions, &s2)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return sessions, nil
+}
+
+func (s *Store) Count() (int, error) {
+	var count int
+	if err := s.db.View(func(tx *bbolt.Tx) error {
+		stats := tx.Bucket([]byte("sessions")).Stats()
+		count = stats.KeyN
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (s *Store) Clean() error {
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		if err := tx.DeleteBucket([]byte("sessions")); err != nil {
+			return err
+		}
+		if err := tx.DeleteBucket([]byte("by_status")); err != nil {
+			return err
+		}
+		if err := tx.DeleteBucket([]byte("by_app")); err != nil {
+			return err
+		}
+		for _, name := range buckets {
+			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) Recover() (int, error) {
+	var recovered int
+	if err := s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("sessions"))
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var s2 Session
+			if err := json.Unmarshal(v, &s2); err != nil {
+				continue
+			}
+			if s2.Status == StatusClaimed {
+				s2.Status = StatusPending
+				s2.ClaimedAt = nil
+				updated, _ := json.Marshal(s2)
+				b.Put(k, updated)
+				removeIndexStatus(tx, string(k), StatusClaimed)
+				indexStatus(tx, string(k), StatusPending)
+				recovered++
+			}
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	return recovered, nil
+}
+
+func indexStatus(tx *bbolt.Tx, qid string, status Status) error {
+	b := tx.Bucket([]byte("by_status"))
+	return b.Put([]byte(string(status)+"/"+qid), []byte{})
+}
+
+func removeIndexStatus(tx *bbolt.Tx, qid string, status Status) error {
+	b := tx.Bucket([]byte("by_status"))
+	return b.Delete([]byte(string(status) + "/" + qid))
+}
+
+func indexApp(tx *bbolt.Tx, qid, app string) error {
+	b := tx.Bucket([]byte("by_app"))
+	return b.Put([]byte(app+"/"+qid), []byte{})
+}
+
+func generateQID() (string, error) {
+	chars := "abcdefghijklmnopqrstuvwxyz0123456789"
+	result := make([]byte, 6)
+	for i := 0; i < 6; i++ {
+		idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
+		result[i] = chars[idx.Int64()]
+	}
+	return string(result), nil
+}

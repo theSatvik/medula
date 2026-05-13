@@ -5,31 +5,23 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/config"
 )
-
-var cfgFile string
 
 var rootCmd = &cobra.Command{
 	Use:   "medula",
-	Short: "Medula — AI-powered task runner that keeps your Mac awake",
-	Long: `Medula keeps your Mac awake, manages a priority task queue,
-routes tasks to AI providers (OpenAI, Anthropic, Ollama),
-monitors system health, and handles rate limits gracefully.
+	Short: "Medula — keeps your Mac awake and manages AI assistant sessions",
+	Long: `Medula is a CLI daemon that prevents macOS sleep and manages a
+persistent session queue for AI assistants (Codex, Claude Code,
+Claude Desktop, Open Code, etc.).
 
-  medula start     Start the daemon (keeper + queue + health)
-  medula stop      Stop the daemon
-  medula status    Show daemon status and health
-  medula queue     Manage the task queue
-  medula provider  Manage AI provider connections
-  medula config    View and edit configuration`,
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		if cmd.Use == "config" || cmd.Use == "version" {
-			return nil
-		}
-		_, err := config.Load()
-		return err
-	},
+  medula start           Start the daemon
+  medula stop            Stop the daemon
+  medula recover         Reset orphaned sessions after a crash
+  medula clean           Wipe all sessions
+  medula session         Manage sessions (create, next, complete, fail, retry)
+  medula config          View and edit configuration
+  medula status          Show daemon status and system health
+  medula version         Print version`,
 }
 
 func Execute() {
@@ -40,5 +32,7 @@ func Execute() {
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVarP(&cfgFile, "config", "c", "", "config file (default ~/.config/medula/config.yaml)")
+	rootCmd.AddGroup(&cobra.Group{ID: "lifecycle", Title: "Lifecycle Commands"})
+	rootCmd.AddGroup(&cobra.Group{ID: "sessions", Title: "Session Commands"})
+	rootCmd.AddGroup(&cobra.Group{ID: "config", Title: "Configuration"})
 }

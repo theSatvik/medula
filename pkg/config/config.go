@@ -1,77 +1,36 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"gopkg.in/yaml.v3"
 )
 
-type ProviderConfig struct {
-	Name      string `yaml:"name"`
-	Type      string `yaml:"type"`
-	APIKey    string `yaml:"api_key"`
-	Model     string `yaml:"model"`
-	BaseURL   string `yaml:"base_url,omitempty"`
-	Priority  int    `yaml:"priority"`
-	RateLimit int    `yaml:"rate_limit"`
-}
-
-type KeeperConfig struct {
-	Enabled bool   `yaml:"enabled"`
-	Reason  string `yaml:"reason"`
-}
-
-type QueueConfig struct {
-	MaxConcurrent int `yaml:"max_concurrent"`
-}
-
-type HealthConfig struct {
-	IntervalSeconds int    `yaml:"interval_seconds"`
-	WebhookURL      string `yaml:"webhook_url,omitempty"`
-}
-
 type Config struct {
-	Providers []ProviderConfig `yaml:"providers"`
-	Keeper    KeeperConfig     `yaml:"keeper"`
-	Queue     QueueConfig      `yaml:"queue"`
-	Health    HealthConfig     `yaml:"health"`
+	App string `json:"app"`
 }
 
-func DefaultConfig() *Config {
-	return &Config{
-		Providers: []ProviderConfig{},
-		Keeper: KeeperConfig{
-			Enabled: false,
-			Reason:  "Medula session active",
-		},
-		Queue: QueueConfig{
-			MaxConcurrent: 3,
-		},
-		Health: HealthConfig{
-			IntervalSeconds: 60,
-		},
-	}
+func Default() *Config {
+	return &Config{App: "codex"}
 }
 
-func ConfigDir() string {
+func Dir() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "medula")
 }
 
-func ConfigPath() string {
-	return filepath.Join(ConfigDir(), "config.yaml")
+func Path() string {
+	return filepath.Join(Dir(), "config.json")
 }
 
 func Load() (*Config, error) {
-	path := ConfigPath()
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(Path())
 	if err != nil {
 		if os.IsNotExist(err) {
-			cfg := DefaultConfig()
-			if err := cfg.Save(); err != nil {
-				return nil, fmt.Errorf("create default config: %w", err)
+			cfg := Default()
+			if e := cfg.Save(); e != nil {
+				return nil, fmt.Errorf("create default config: %w", e)
 			}
 			return cfg, nil
 		}
@@ -79,35 +38,35 @@ func Load() (*Config, error) {
 	}
 
 	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if cfg.App == "" {
+		cfg.App = Default().App
 	}
 	return &cfg, nil
 }
 
 func (c *Config) Save() error {
-	dir := ConfigDir()
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(Dir(), 0755); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
 	}
-
-	data, err := yaml.Marshal(c)
+	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-
-	if err := os.WriteFile(ConfigPath(), data, 0644); err != nil {
+	if err := os.WriteFile(Path(), data, 0644); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
 	return nil
 }
 
-func (c *Config) AddProvider(p ProviderConfig) {
-	for i, existing := range c.Providers {
-		if existing.Name == p.Name {
-			c.Providers[i] = p
-			return
-		}
+func (c *Config) Set(key, value string) error {
+	switch key {
+	case "app":
+		c.App = value
+	default:
+		return fmt.Errorf("unknown config key: %s", key)
 	}
-	c.Providers = append(c.Providers, p)
+	return c.Save()
 }

@@ -8,8 +8,9 @@ import (
 )
 
 var stopCmd = &cobra.Command{
-	Use:   "stop",
-	Short: "Stop Medula and release system wake lock",
+	Use:     "stop",
+	Short:   "Stop the Medula daemon",
+	GroupID: "lifecycle",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		exec.Command("pkill", "-f", "medula start").Run()
 		exec.Command("pkill", "-f", "caffeinate").Run()

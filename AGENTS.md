@@ -1,66 +1,59 @@
 # Medula — Agent Rules
 
-## Project Overview
-Medula is a Go CLI tool that keeps macOS awake, manages a priority task queue, routes tasks to AI providers (OpenAI, Anthropic, Ollama), and monitors system health with rate-limit awareness.
+## Project Context
 
-## Build & Run
-- `go build -o medula .` — build the binary
+This is the **Medula** project at `~/Documents/Personal-Projects/Medula/`. A Go CLI daemon that keeps macOS awake and manages a persistent session queue for AI assistants (Codex, Claude Code, Claude Desktop, Open Code).
+
+## Critical: Read These Files First
+
+CRITICAL: Use SPEC.md as the Knowledge Base. Do not code anything outside of the context provided in the Knowledge Base files.
+
+Before starting any task, ALWAYS read:
+- `SPEC.md` — Full specification, acceptance criteria, validation checklist
+
+## Core Rules
+
+### Knowledge Base
+- Always refer to SPEC.md. Do not code outside its scope.
+- Read current file contents before editing.
+
+### Communication
+- No apologies, no understanding feedback, no unnecessary confirmations.
+- No summaries unless explicitly asked.
+- File-by-file changes, single chunk edits.
+- Preserve existing code.
+
+### Code Quality
+- Explicit variable names, consistent Go style.
+- No comments in source unless explaining *why*, not *what*.
+- Wrap errors with `fmt.Errorf("context: %w", err)`.
+- Use `sync.Mutex` for state, `context.Context` for cancellation.
+- No API keys, no secrets, no provider credentials anywhere.
+
+### Build & Run
+- `go build -o medula .` — build binary
 - `go build ./...` — check compilation
 - `go vet ./...` — static analysis
-- `./medula` (or `go run .`) — run the CLI
-- `./medula start` — start daemon mode
 
-## Project Structure
+### Project Structure
 ```
-cmd/           — Cobra CLI commands
-  root.go      — Root command + Execute()
-  start.go     — Daemon: keeper + queue worker pool + health monitor
-  stop.go      — Kill daemon and caffeinate
-  status.go    — Show status + health report
-  queue_cmd.go — Add/list tasks (immediate mode with --now)
-  provider.go  — Add/list/remove AI providers
-  config_cmd.go— Show/edit/init config
-  version.go   — Version info
+main.go              Entry point
+cmd/                 Cobra CLI commands
+  root.go            Root command
+  start.go           Daemon + keeper
+  stop.go            Shutdown
+  recover.go         Crash recovery
+  clean.go           Wipe queue
+  session.go         Session CRUD
+  config.go          Config management
+  status.go          Health + status
+  version.go         Version
 pkg/
-  config/      — YAML config management (~/.config/medula/config.yaml)
-  keeper/      — macOS caffeinate process manager
-  queue/       — Priority queue (P0/P1/P2) + worker pool
-  ai/          — Provider interface + OpenAI/Anthropic/Ollama clients + router
-  health/      — CPU/Memory/Disk/Uptime checks
-main.go        — Entry point
+  config/            JSON config
+  session/           Bolt DB session store
+  keeper/            macOS caffeinate
+  health/            System health checks
+SPEC.md              Knowledge Base (read first)
+AGENTS.md            This file
+README.md            User-facing docs
 ```
-
-## Design Conventions
-- **No comments** in source code unless it explains *why*, not *what*
-- **Error handling**: always wrap errors with context using `fmt.Errorf("context: %w", err)`
-- **Concurrency**: use `sync.Mutex` for state, `context.Context` for cancellation
-- **Config**: YAML at `~/.config/medula/config.yaml`, auto-created with defaults
-- **Providers**: implement `Complete(ctx, prompt)` interface; router auto-selects based on priority and task complexity
-- **Rate limits**: providers track rate limits; tasks wait when limits reset (TODO: implement limit-aware scheduling)
-
-## Key Commands
-```
-medula start              Daemon mode (keeper + queue + health)
-medula queue add "..."    Queue a task (--now to run immediately)
-medula provider add ...   Add AI provider
-medula status             System health + daemon status
-medula config show        View config
-```
-
-## P0 Features (MVP)
-- [x] macOS sleep prevention (caffeinate)
-- [x] Priority task queue (P0/P1/P2)
-- [x] Worker pool for concurrent task execution
-- [x] AI provider integration (OpenAI, Anthropic, Ollama)
-- [x] Smart provider routing (simple tasks → Ollama, complex → cloud)
-- [x] System health monitoring (CPU/Mem/Disk)
-- [x] YAML config management
-- [x] Immediate task execution mode (--now)
-
-## P1 Features (Next)
-- [ ] Rate-limit aware scheduling (wait for reset)
-- [ ] Persistent task queue (bolt db / sqlite)
-- [ ] Graceful shutdown with task draining
-- [ ] Slack/Discord notifications for completed tasks
-- [ ] Install script (brew tap)
-- [ ] CI/CD pipeline
