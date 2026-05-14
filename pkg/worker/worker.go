@@ -233,8 +233,9 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 		}
 
 		if !detected {
-			log.Printf("[worker %s] response wait timeout (%s)", w.AppName, maxWait)
-			return nil
+			log.Printf("[worker %s] no response detected — likely rate limited", w.AppName)
+			return &app.AdapterError{Op: "response", App: w.AppName,
+				Err: fmt.Errorf("no response (rate limited or app busy)"), Retryable: true}
 		}
 
 		if w.PromptPrefix == "" || attempt >= w.MaxQuestionRetries {
