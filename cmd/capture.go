@@ -25,7 +25,7 @@ Press Cmd+Option+M to capture from any app via hotkey.`,
 	appName := capApp
 	bundleID := ""
 	if appName == "" {
-		appName, bundleID = detectApp()
+		appName, _ = detectApp()
 	} else {
 		bundleID = appBundleID(appName)
 	}
@@ -78,7 +78,7 @@ end tell
 	switch {
 	case strings.EqualFold(procName, "Codex") || strings.Contains(bundleID, "codex"):
 		return "codex", bundleID
-	case strings.EqualFold(procName, "Claude") || strings.Contains(bundleID, "anthropic") || strings.Contains(bundleID, "claude"):
+	case strings.EqualFold(procName, "Claude") || strings.Contains(bundleID, "claudefordesktop") || strings.Contains(bundleID, "anthropic"):
 		return "claude", bundleID
 	case strings.EqualFold(procName, "Claudex") || strings.Contains(bundleID, "claudex"):
 		return "claudex", bundleID
@@ -102,7 +102,7 @@ func appBundleID(app string) string {
 	case "codex":
 		return "com.openai.codex"
 	case "claude":
-		return "com.anthropic.claude"
+		return "com.anthropic.claudefordesktop"
 	case "claudex":
 		return "com.claudex.desktop"
 	case "perplexity":

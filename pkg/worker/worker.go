@@ -4,10 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/satvikshrivas/medula/pkg/app"
-	"github.com/satvikshrivas/medula/pkg/mac"
 	"github.com/satvikshrivas/medula/pkg/session"
 )
 
@@ -183,27 +184,60 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 		return fmt.Errorf("inject: %w", err)
 	}
 
-	bundleID := w.Adapter.BundleID()
-	busyTimeout := w.ResponseWait
-	if busyTimeout < 10*time.Second {
-		busyTimeout = 10 * time.Second
+	pollInterval := 5 * time.Second
+	maxWait := w.ResponseWait
+	if maxWait < 10*time.Second {
+		maxWait = 10 * time.Second
 	}
-	busyCtx, cancel := context.WithTimeout(ctx, busyTimeout)
-	defer cancel()
 
-	for {
-		if !mac.IsAppBusy(bundleID) {
-			break
-		}
+	log.Printf("[worker %s] waiting for response (max %s)", w.AppName, maxWait)
+	deadline := time.Now().Add(maxWait)
+
+	// Wait until the conversation has grown (response appeared) or timeout
+	for time.Now().Before(deadline) {
 		select {
-		case <-busyCtx.Done():
-			log.Printf("[worker %s] response wait timed out after %s", w.AppName, busyTimeout)
+		case <-ctx.Done():
 			return nil
-		case <-time.After(2 * time.Second):
+		case <-time.After(pollInterval):
+		}
+
+		hasResponse := checkResponseViaClipboard(sess.Prompt)
+		if hasResponse {
+			log.Printf("[worker %s] response detected", w.AppName)
+			return nil
 		}
 	}
 
+	log.Printf("[worker %s] response wait timeout (%s)", w.AppName, maxWait)
 	return nil
+}
+
+func checkResponseViaClipboard(originalPrompt string) bool {
+	clip, _ := exec.Command("pbpaste").Output()
+	before := strings.TrimSpace(string(clip))
+
+	exec.Command("osascript", "-e", `
+tell application "System Events"
+	keystroke "a" using command down
+	delay 0.1
+	keystroke "c" using command down
+	delay 0.1
+end tell
+`).Run()
+
+	after, _ := exec.Command("pbpaste").Output()
+	afterStr := strings.TrimSpace(string(after))
+
+	// Restore original clipboard
+	cmd := exec.Command("pbcopy")
+	cmd.Stdin = strings.NewReader(before)
+	cmd.Run()
+
+	// If the conversation content grew significantly, response appeared
+	if len(afterStr) > len(originalPrompt)+50 {
+		return true
+	}
+	return false
 }
 
 func (w *Worker) setState(s State) {

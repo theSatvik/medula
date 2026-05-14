@@ -11,24 +11,27 @@ import (
 type ClaudeDesktop struct{}
 
 func (c *ClaudeDesktop) Name() string    { return "claude" }
-func (c *ClaudeDesktop) BundleID() string { return "com.anthropic.claude" }
+func (c *ClaudeDesktop) BundleID() string { return "com.anthropic.claudefordesktop" }
 
 func (c *ClaudeDesktop) Detect(ctx context.Context) (AppStatus, error) {
-	running, err := mac.IsAppRunning(c.BundleID())
-	if err != nil {
-		return StatusUnknown, fmt.Errorf("detect claude: %w", err)
+	ids := []string{"com.anthropic.claudefordesktop", "com.anthropic.claude"}
+	for _, bid := range ids {
+		running, err := mac.IsAppRunning(bid)
+		if err == nil && running {
+			return StatusRunning, nil
+		}
 	}
-	if !running {
-		return StatusNotRunning, nil
-	}
-	return StatusRunning, nil
+	return StatusNotRunning, nil
 }
 
 func (c *ClaudeDesktop) Focus(ctx context.Context) error {
-	if err := mac.FocusApp(c.BundleID()); err != nil {
-		return transientErr("focus", c.Name(), err)
+	ids := []string{"com.anthropic.claudefordesktop", "com.anthropic.claude"}
+	for _, bid := range ids {
+		if err := mac.FocusApp(bid); err == nil {
+			return nil
+		}
 	}
-	return nil
+	return transientErr("focus", c.Name(), fmt.Errorf("could not focus Claude"))
 }
 
 func (c *ClaudeDesktop) Inject(ctx context.Context, prompt string) error {

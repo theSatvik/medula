@@ -185,7 +185,7 @@ func installSkhd() {
 	if medulaBin == "" {
 		medulaBin = home + "/go/bin/medula"
 	}
-	config := fmt.Sprintf(`cmd + alt - m : %s capture --app codex
+	config := fmt.Sprintf(`cmd + alt - m : %s capture
 `, medulaBin)
 	os.WriteFile(skhdrc, []byte(config), 0644)
 	exec.Command("brew", "services", "start", "skhd").Run()
