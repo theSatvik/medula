@@ -8,6 +8,9 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,11 +45,12 @@ func WakeDaemon() {
 type Status string
 
 const (
-	StatusPending    Status = "pending"
-	StatusClaimed    Status = "claimed"
-	StatusCompleted  Status = "completed"
-	StatusFailed     Status = "failed"
-	StatusNeedsInput Status = "needs_input"
+	StatusPending     Status = "pending"
+	StatusClaimed     Status = "claimed"
+	StatusCompleted   Status = "completed"
+	StatusFailed      Status = "failed"
+	StatusNeedsInput  Status = "needs_input"
+	StatusRateLimited Status = "rate_limited"
 )
 
 var RetryDelays = []time.Duration{
@@ -444,6 +448,87 @@ func (s *Store) Recover() (int, error) {
 		return 0, err
 	}
 	return recovered, nil
+}
+
+func ParseRateLimitDuration(msg string) time.Duration {
+	lower := strings.ToLower(msg)
+	words := strings.Fields(lower)
+
+	// Try absolute time pattern: "at 7:50", "at 07:50", "until 7:50 AM", "resets at 07:50"
+	timePattern := regexp.MustCompile(`(\d{1,2}):(\d{2})\s*(am|pm)?`)
+	if match := timePattern.FindStringSubmatch(lower); match != nil {
+		hour, _ := strconv.Atoi(match[1])
+		min, _ := strconv.Atoi(match[2])
+		ampm := match[3]
+		now := time.Now()
+		target := time.Date(now.Year(), now.Month(), now.Day(), hour, min, 0, 0, now.Location())
+		if ampm == "pm" && hour < 12 {
+			target = target.Add(12 * time.Hour)
+		}
+		if ampm == "am" && hour == 12 {
+			target = target.Add(-12 * time.Hour)
+		}
+		if target.Before(now) {
+			target = target.Add(24 * time.Hour)
+		}
+		d := target.Sub(now)
+		if d > 0 && d < 24*time.Hour {
+			return d
+		}
+	}
+
+	// Try relative time pattern: "30 seconds", "5 minutes", "1 hour", "2 hours"
+	patterns := []struct {
+		unit string
+		mult time.Duration
+	}{
+		{"minute", time.Minute},
+		{"minutes", time.Minute},
+		{"min", time.Minute},
+		{"second", time.Second},
+		{"seconds", time.Second},
+		{"sec", time.Second},
+		{"hour", time.Hour},
+		{"hours", time.Hour},
+	}
+	for i, w := range words {
+		for _, p := range patterns {
+			if w == p.unit && i > 0 {
+				if n, err := strconv.Atoi(words[i-1]); err == nil && n > 0 {
+					return time.Duration(n) * p.mult
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func (s *Store) RateLimit(qid, errorMsg string) error {
+	d := ParseRateLimitDuration(errorMsg)
+	if d == 0 {
+		d = 5 * time.Minute
+	}
+	nextRetry := time.Now().Add(d)
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("sessions"))
+		data := b.Get([]byte(qid))
+		if data == nil {
+			return fmt.Errorf("session %s not found", qid)
+		}
+		var sess Session
+		if err := json.Unmarshal(data, &sess); err != nil {
+			return err
+		}
+		removeIndexStatus(tx, qid, sess.Status)
+		sess.Status = StatusRateLimited
+		sess.NextRetryAt = &nextRetry
+		sess.Error = errorMsg
+		sess.RetryCount++
+		updated, _ := json.Marshal(sess)
+		b.Put([]byte(qid), updated)
+		indexStatus(tx, qid, StatusRateLimited)
+		return nil
+	})
 }
 
 func (s *Store) UpdateStatus(qid string, status Status) error {

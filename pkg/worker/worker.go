@@ -145,6 +145,8 @@ func (w *Worker) Start(ctx context.Context) {
 					s.Close()
 				}
 				log.Printf("[worker %s] %s needs input", w.AppName, sess.QID)
+			} else if strings.Contains(err.Error(), "rate limited") {
+				log.Printf("[worker %s] %s rate limited (already set by worker)", w.AppName, sess.QID)
 			} else if isRetryable(err) && sess.RetryCount < w.MaxRetries {
 				if s, e := w.openStore(); e == nil {
 					s.Retry(sess.QID)
@@ -223,14 +225,19 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 			case <-time.After(pollInterval):
 			}
 
-			content, ok, rateLimited := checkResponseViaClipboard(sess.Prompt)
+			content, ok, rateLimited, rlMsg := checkResponseViaClipboard(sess.Prompt)
 			if !ok {
 				continue
 			}
 			if rateLimited {
-				log.Printf("[worker %s] rate limited detected", w.AppName)
-				return &app.AdapterError{Op: "response", App: w.AppName,
-					Err: fmt.Errorf("rate limited"), Retryable: true}
+				log.Printf("[worker %s] rate limited: %s", w.AppName, rlMsg)
+				func() {
+					if s, e := w.openStore(); e == nil {
+						defer s.Close()
+						s.RateLimit(sess.QID, rlMsg)
+					}
+				}()
+				return fmt.Errorf("rate limited: %s", rlMsg)
 			}
 			detected = true
 			conversationText = content
@@ -259,7 +266,7 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 	return fmt.Errorf("AI keeps asking questions after %d retries, needs input", w.MaxQuestionRetries+1)
 }
 
-func checkResponseViaClipboard(originalPrompt string) (string, bool, bool) {
+func checkResponseViaClipboard(originalPrompt string) (string, bool, bool, string) {
 	clip, _ := exec.Command("pbpaste").Output()
 	before := strings.TrimSpace(string(clip))
 
@@ -280,7 +287,7 @@ end tell
 	cmd.Run()
 
 	if len(afterStr) <= len(originalPrompt)+50 {
-		return "", false, false
+		return "", false, false, ""
 	}
 
 	newContent := strings.TrimSpace(strings.TrimPrefix(afterStr, originalPrompt))
@@ -293,11 +300,15 @@ end tell
 	}
 	for _, kw := range rateLimitKeywords {
 		if strings.Contains(lower, kw) {
-			return "", true, true
+			msg := newContent
+			if len(msg) > 200 {
+				msg = msg[:200]
+			}
+			return "", true, true, msg
 		}
 	}
 
-	return afterStr, true, false
+	return afterStr, true, false, ""
 }
 
 func asksQuestion(content, originalPrompt string) bool {
@@ -358,18 +369,20 @@ func isRetryable(err error) bool {
 }
 
 func (w *Worker) autoRetryFailed(s *session.Store) {
-	failed, err := s.List(w.AppName, session.StatusFailed)
-	if err != nil || len(failed) == 0 {
-		return
-	}
-	for _, sess := range failed {
-		if sess.RetryCount >= w.MaxRetries {
+	for _, status := range []session.Status{session.StatusFailed, session.StatusRateLimited} {
+		sessions, err := s.List(w.AppName, status)
+		if err != nil {
 			continue
 		}
-		if sess.NextRetryAt != nil && time.Now().Before(*sess.NextRetryAt) {
-			continue
+		for _, sess := range sessions {
+			if sess.RetryCount >= w.MaxRetries {
+				continue
+			}
+			if sess.NextRetryAt != nil && time.Now().Before(*sess.NextRetryAt) {
+				continue
+			}
+			s.Retry(sess.QID)
+			log.Printf("[worker %s] auto-retry %s (%s, #%d)", w.AppName, sess.QID, status, sess.RetryCount+1)
 		}
-		s.Retry(sess.QID)
-		log.Printf("[worker %s] auto-retry %s (#%d)", w.AppName, sess.QID, sess.RetryCount+1)
 	}
 }

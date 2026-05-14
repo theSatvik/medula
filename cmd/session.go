@@ -164,7 +164,9 @@ func statusIcon(s *session.Session) string {
 	case session.StatusFailed:
 		return "✗"
 	case session.StatusNeedsInput:
-		return "?" 
+		return "?"
+	case session.StatusRateLimited:
+		return "⏳" 
 	}
 	return "?"
 }
@@ -175,6 +177,9 @@ func statusLabel(s *session.Session) string {
 	}
 	if s.Status == session.StatusNeedsInput {
 		return "needs you"
+	}
+	if s.Status == session.StatusRateLimited {
+		return "⏳ wait"
 	}
 	return string(s.Status)
 }

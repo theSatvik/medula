@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/satvikshrivas/medula/pkg/session"
@@ -233,6 +234,10 @@ var queueShowCmd = &cobra.Command{
 		fmt.Printf("Status:   %s\n", sess.Status)
 		if sess.RetryCount > 0 {
 			fmt.Printf("Retries:  %d\n", sess.RetryCount)
+		}
+		if sess.NextRetryAt != nil {
+			remaining := time.Until(*sess.NextRetryAt).Round(time.Second)
+			fmt.Printf("Retry at: %s (%s)\n", sess.NextRetryAt.Format("2006-01-02 15:04:05"), remaining)
 		}
 		fmt.Printf("Created:  %s\n", sess.CreatedAt.Format("2006-01-02 15:04:05"))
 		if sess.ClaimedAt != nil {
