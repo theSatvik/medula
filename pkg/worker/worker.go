@@ -107,6 +107,7 @@ func (w *Worker) Start(ctx context.Context) {
 			continue
 		}
 		if sess == nil {
+			w.autoRetryFailed()
 			emptyCount = backoffSleep(emptyCount, w.PollInterval)
 			continue
 		}
@@ -178,4 +179,21 @@ func backoffSleep(emptyCount int, base time.Duration) int {
 
 func isRetryable(err error) bool {
 	return app.IsRetryable(err)
+}
+
+func (w *Worker) autoRetryFailed() {
+	failed, err := w.Store.List(w.AppName, session.StatusFailed)
+	if err != nil || len(failed) == 0 {
+		return
+	}
+	for _, s := range failed {
+		if s.RetryCount >= w.MaxRetries {
+			continue
+		}
+		if s.NextRetryAt != nil && time.Now().Before(*s.NextRetryAt) {
+			continue
+		}
+		w.Store.Retry(s.QID)
+		log.Printf("[worker %s] auto-retry %s (#%d)", w.AppName, s.QID, s.RetryCount+1)
+	}
 }
