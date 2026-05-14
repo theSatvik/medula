@@ -13,12 +13,12 @@ var rootCmd = &cobra.Command{
 	Short: "Medula — persistent session queue for AI assistants",
 	Long: `Persistent session queue for AI assistants. Keeps your Mac awake.
 
-  medula start           Start the daemon
-  medula stop            Stop the daemon
-  medula setup           One-time setup (hotkey, service)
-  medula recover         Reset orphaned sessions after a crash
-  medula clean           Wipe all sessions
-  medula                 Show queue summary`,
+  medula start [-w claude]     Start the daemon (keeper + workers + health)
+  medula stop                  Stop the daemon
+  medula setup                 One-time setup (hotkey, service)
+  medula recover               Reset orphaned sessions after a crash
+  medula clean                 Wipe all sessions
+  medula                       Show queue summary`,
 
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := session.NewStore(session.DefaultDBPath())

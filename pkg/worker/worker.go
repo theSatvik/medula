@@ -1,0 +1,175 @@
+package worker
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/satvikshrivas/medula/pkg/app"
+	"github.com/satvikshrivas/medula/pkg/session"
+)
+
+type State int
+
+const (
+	StateIdle      State = iota
+	StateStarting
+	StateRunning
+	StateInjecting
+	StateFailed
+	StateStopped
+)
+
+func (s State) String() string {
+	switch s {
+	case StateIdle:
+		return "idle"
+	case StateStarting:
+		return "starting"
+	case StateRunning:
+		return "running"
+	case StateInjecting:
+		return "injecting"
+	case StateFailed:
+		return "failed"
+	case StateStopped:
+		return "stopped"
+	default:
+		return "unknown"
+	}
+}
+
+type Worker struct {
+	AppName     string
+	Adapter     app.Adapter
+	Store       *session.Store
+	PollInterval time.Duration
+	Cooldown    time.Duration
+	MaxRetries  int
+
+	state   State
+	stateCh chan State
+	jobsDone int
+	lastErr  error
+}
+
+func New(appName string, adapter app.Adapter, store *session.Store) *Worker {
+	return &Worker{
+		AppName:      appName,
+		Adapter:      adapter,
+		Store:        store,
+		PollInterval: 5 * time.Second,
+		Cooldown:     30 * time.Second,
+		MaxRetries:   3,
+		state:        StateIdle,
+		stateCh:      make(chan State, 4),
+	}
+}
+
+func (w *Worker) State() State { return w.state }
+
+func (w *Worker) JobsDone() int  { return w.jobsDone }
+
+func (w *Worker) LastError() error { return w.lastErr }
+
+func (w *Worker) Start(ctx context.Context) {
+	w.setState(StateStarting)
+
+	status, err := w.Adapter.Detect(ctx)
+	if err != nil || status == app.StatusNotInstalled {
+		w.lastErr = fmt.Errorf("adapter detect: %w", err)
+		w.setState(StateFailed)
+		return
+	}
+
+	w.setState(StateIdle)
+	emptyCount := 0
+
+	for {
+		select {
+		case <-ctx.Done():
+			w.setState(StateStopped)
+			return
+		default:
+		}
+
+		sess, err := w.Store.Next(w.AppName)
+		if err != nil {
+			log.Printf("[worker %s] store.Next: %v", w.AppName, err)
+			emptyCount = backoffSleep(emptyCount, w.PollInterval)
+			continue
+		}
+		if sess == nil {
+			emptyCount = backoffSleep(emptyCount, w.PollInterval)
+			continue
+		}
+		emptyCount = 0
+
+		w.setState(StateRunning)
+		err = w.execute(ctx, sess)
+		if err != nil {
+			w.lastErr = err
+			if isRetryable(err) && sess.RetryCount < w.MaxRetries {
+				w.Store.Retry(sess.QID)
+				log.Printf("[worker %s] %s retry #%d", w.AppName, sess.QID, sess.RetryCount+1)
+			} else {
+				w.Store.Fail(sess.QID, err.Error())
+				log.Printf("[worker %s] %s failed: %v", w.AppName, sess.QID, err)
+			}
+		} else {
+			w.Store.Complete(sess.QID, "")
+			w.jobsDone++
+			log.Printf("[worker %s] %s done (%d total)", w.AppName, sess.QID, w.jobsDone)
+		}
+
+		select {
+		case <-ctx.Done():
+			w.setState(StateStopped)
+			return
+		case <-time.After(w.Cooldown):
+		}
+
+		w.setState(StateIdle)
+	}
+}
+
+func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
+	status, err := w.Adapter.Detect(ctx)
+	if err != nil {
+		return fmt.Errorf("detect before inject: %w", err)
+	}
+	if status == app.StatusNotRunning {
+		if err := w.Adapter.Focus(ctx); err != nil {
+			return fmt.Errorf("focus before inject: %w", err)
+		}
+	}
+
+	w.setState(StateInjecting)
+	if err := w.Adapter.Inject(ctx, sess.Prompt); err != nil {
+		return fmt.Errorf("inject: %w", err)
+	}
+
+	return nil
+}
+
+func (w *Worker) setState(s State) {
+	w.state = s
+	select {
+	case w.stateCh <- s:
+	default:
+	}
+}
+
+func backoffSleep(emptyCount int, base time.Duration) int {
+	n := emptyCount + 1
+	if n > 12 {
+		n = 12
+	}
+	time.Sleep(base * time.Duration(n))
+	return emptyCount + 1
+}
+
+func isRetryable(err error) bool {
+	return app.IsRetryable(err)
+}
