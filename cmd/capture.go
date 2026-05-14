@@ -11,16 +11,16 @@ import (
 
 var captureCmd = &cobra.Command{
 	Use:   "capture",
-	Short: "Capture selected text from the frontmost app and queue it",
-	Long: `Captures whatever text is currently selected in the active
-application and creates a session with it.
+	Short: "Capture text from the frontmost app's input field and queue it",
+	Long: `Captures text from whatever input field is focused in the active
+application (AI desktop app, browser, etc.) and queues it.
 
-The frontmost app name is detected automatically and used as
-the session's app tag — no need to specify --app.
+The frontmost app name is auto-detected as the session tag.
 
   medula capture
 
-Bind this to a hotkey via 'medula setup'.`,
+Works by: Cmd+A (select all in focused input) → Cmd+C (copy) → queue.
+Bind to a hotkey via 'medula setup'.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		text, app, err := captureSelectedText()
 		if err != nil {
@@ -52,11 +52,15 @@ end tell
 tell application frontApp
 	activate
 end tell
-delay 0.05
+delay 0.1
+tell application "System Events"
+	keystroke "a" using command down
+end tell
+delay 0.1
 tell application "System Events"
 	keystroke "c" using command down
 end tell
-delay 0.05
+delay 0.1
 `
 	if err := exec.Command("osascript", "-e", script).Run(); err != nil {
 		return "", "", fmt.Errorf("copy selection: %w", err)
