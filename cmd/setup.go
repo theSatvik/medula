@@ -29,8 +29,9 @@ var setupCmd = &cobra.Command{
 		installService()
 		fmt.Println("  ✓ Medula Capture service installed")
 
-		fmt.Println("\n── Step 2: Hotkey ──")
-		bindHotkey()
+	fmt.Println("\n── Step 2: Hotkey (Option+Shift+M) ──")
+	bindHotkey()
+	exec.Command("osascript", "-e", `display notification "Hotkey Option+Shift+M set up for Medula Capture" with title "Medula"`).Run()
 
 		fmt.Println("\n── Step 3: Permissions ──")
 		checkPermissions()

@@ -150,9 +150,34 @@ var sessionRetryCmd = &cobra.Command{
 	},
 }
 
+func statusIcon(s *session.Session) string {
+	if s.NextRetryAt != nil && s.Status == session.StatusPending {
+		return "↻"
+	}
+	switch s.Status {
+	case session.StatusPending:
+		return "○"
+	case session.StatusClaimed:
+		return "◐"
+	case session.StatusCompleted:
+		return "✓"
+	case session.StatusFailed:
+		return "✗"
+	}
+	return "?"
+}
+
+func statusLabel(s *session.Session) string {
+	if s.NextRetryAt != nil && s.Status == session.StatusPending {
+		return "backoff"
+	}
+	return string(s.Status)
+}
+
 var sessionListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List sessions",
+	Aliases: []string{"ls"},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		app, _ := cmd.Flags().GetString("app")
 		statusStr, _ := cmd.Flags().GetString("status")
@@ -167,15 +192,37 @@ var sessionListCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("list sessions: %w", err)
 		}
+
+		if len(sessions) == 0 {
+			fmt.Println("  Queue is empty.")
+			return nil
+		}
+
 		for _, s := range sessions {
-			status := string(s.Status)
-			if s.NextRetryAt != nil && s.Status == session.StatusPending {
-				status = "backoff"
+			prompt := s.Prompt
+			if len(prompt) > 60 {
+				prompt = prompt[:57] + "..."
 			}
-			fmt.Printf("%s\t%s\t%s\t%s\n", s.QID, status, s.App, s.Prompt)
+			fmt.Printf("  %s  %s  %-6s  %-12s  %s\n",
+				statusIcon(s), s.QID, statusLabel(s), s.App, prompt)
 		}
 		return nil
 	},
+}
+
+func printSessionTable(sessions []*session.Session) {
+	if len(sessions) == 0 {
+		fmt.Println("  Queue is empty.")
+		return
+	}
+	for _, s := range sessions {
+		prompt := s.Prompt
+		if len(prompt) > 60 {
+			prompt = prompt[:57] + "..."
+		}
+		fmt.Printf("  %s  %s  %-6s  %-12s  %s\n",
+			statusIcon(s), s.QID, statusLabel(s), s.App, prompt)
+	}
 }
 
 var sessionShowCmd = &cobra.Command{

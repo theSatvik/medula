@@ -38,6 +38,8 @@ Bind this to a hotkey via 'medula setup'.`,
 			return fmt.Errorf("create session: %w", err)
 		}
 		fmt.Printf("✓ queued %s (%s, %d chars)\n", sess.QID, app, len(text))
+		exec.Command("osascript", "-e",
+			fmt.Sprintf(`display notification "%s queued in Medula" with title "Medula"`, sess.QID)).Run()
 		return nil
 	},
 }
