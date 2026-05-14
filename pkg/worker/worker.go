@@ -41,24 +41,22 @@ func (s State) String() string {
 }
 
 type Worker struct {
-	AppName     string
-	Adapter     app.Adapter
-	Store       *session.Store
+	AppName      string
+	Adapter      app.Adapter
 	PollInterval time.Duration
-	Cooldown    time.Duration
-	MaxRetries  int
+	Cooldown     time.Duration
+	MaxRetries   int
 
-	state   State
-	stateCh chan State
+	state    State
+	stateCh  chan State
 	jobsDone int
 	lastErr  error
 }
 
-func New(appName string, adapter app.Adapter, store *session.Store) *Worker {
+func New(appName string, adapter app.Adapter) *Worker {
 	return &Worker{
 		AppName:      appName,
 		Adapter:      adapter,
-		Store:        store,
 		PollInterval: 5 * time.Second,
 		Cooldown:     30 * time.Second,
 		MaxRetries:   3,
@@ -67,11 +65,13 @@ func New(appName string, adapter app.Adapter, store *session.Store) *Worker {
 	}
 }
 
-func (w *Worker) State() State { return w.state }
-
+func (w *Worker) State() State   { return w.state }
 func (w *Worker) JobsDone() int  { return w.jobsDone }
-
 func (w *Worker) LastError() error { return w.lastErr }
+
+func (w *Worker) openStore() (*session.Store, error) {
+	return session.NewStore(session.DefaultDBPath())
+}
 
 func (w *Worker) Start(ctx context.Context) {
 	w.setState(StateStarting)
@@ -94,20 +94,34 @@ func (w *Worker) Start(ctx context.Context) {
 		default:
 		}
 
-		paused, _ := w.Store.IsPaused(w.AppName)
+		paused := false
+		func() {
+			if s, e := w.openStore(); e == nil {
+				defer s.Close()
+				if p, _ := s.IsPaused(w.AppName); p {
+					paused = true
+				}
+			}
+		}()
 		if paused {
 			emptyCount = backoffSleep(emptyCount, w.PollInterval)
 			continue
 		}
 
-		sess, err := w.Store.Next(w.AppName)
-		if err != nil {
-			log.Printf("[worker %s] store.Next: %v", w.AppName, err)
-			emptyCount = backoffSleep(emptyCount, w.PollInterval)
-			continue
-		}
+		var sess *session.Session
+		func() {
+			if s, e := w.openStore(); e == nil {
+				defer s.Close()
+				sess, _ = s.Next(w.AppName)
+			}
+		}()
 		if sess == nil {
-			w.autoRetryFailed()
+			func() {
+				if s, e := w.openStore(); e == nil {
+					defer s.Close()
+					w.autoRetryFailed(s)
+				}
+			}()
 			emptyCount = backoffSleep(emptyCount, w.PollInterval)
 			continue
 		}
@@ -118,14 +132,23 @@ func (w *Worker) Start(ctx context.Context) {
 		if err != nil {
 			w.lastErr = err
 			if isRetryable(err) && sess.RetryCount < w.MaxRetries {
-				w.Store.Retry(sess.QID)
+				if s, e := w.openStore(); e == nil {
+					s.Retry(sess.QID)
+					s.Close()
+				}
 				log.Printf("[worker %s] %s retry #%d", w.AppName, sess.QID, sess.RetryCount+1)
 			} else {
-				w.Store.Fail(sess.QID, err.Error())
+				if s, e := w.openStore(); e == nil {
+					s.Fail(sess.QID, err.Error())
+					s.Close()
+				}
 				log.Printf("[worker %s] %s failed: %v", w.AppName, sess.QID, err)
 			}
 		} else {
-			w.Store.Complete(sess.QID, "")
+			if s, e := w.openStore(); e == nil {
+				s.Complete(sess.QID, "")
+				s.Close()
+			}
 			w.jobsDone++
 			log.Printf("[worker %s] %s done (%d total)", w.AppName, sess.QID, w.jobsDone)
 		}
@@ -181,19 +204,19 @@ func isRetryable(err error) bool {
 	return app.IsRetryable(err)
 }
 
-func (w *Worker) autoRetryFailed() {
-	failed, err := w.Store.List(w.AppName, session.StatusFailed)
+func (w *Worker) autoRetryFailed(s *session.Store) {
+	failed, err := s.List(w.AppName, session.StatusFailed)
 	if err != nil || len(failed) == 0 {
 		return
 	}
-	for _, s := range failed {
-		if s.RetryCount >= w.MaxRetries {
+	for _, sess := range failed {
+		if sess.RetryCount >= w.MaxRetries {
 			continue
 		}
-		if s.NextRetryAt != nil && time.Now().Before(*s.NextRetryAt) {
+		if sess.NextRetryAt != nil && time.Now().Before(*sess.NextRetryAt) {
 			continue
 		}
-		w.Store.Retry(s.QID)
-		log.Printf("[worker %s] auto-retry %s (#%d)", w.AppName, s.QID, s.RetryCount+1)
+		s.Retry(sess.QID)
+		log.Printf("[worker %s] auto-retry %s (#%d)", w.AppName, sess.QID, sess.RetryCount+1)
 	}
 }

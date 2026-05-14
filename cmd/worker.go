@@ -9,7 +9,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/satvikshrivas/medula/pkg/app"
-	"github.com/satvikshrivas/medula/pkg/session"
 	"github.com/satvikshrivas/medula/pkg/worker"
 )
 
@@ -33,13 +32,7 @@ var workerStartCmd = &cobra.Command{
 			return fmt.Errorf("unknown app: %s (available: %v)", appName, app.List())
 		}
 
-		store, err := session.NewStore(session.DefaultDBPath())
-		if err != nil {
-			return fmt.Errorf("open session store: %w", err)
-		}
-		defer store.Close()
-
-		w := worker.New(appName, adapter, store)
+		w := worker.New(appName, adapter)
 		fmt.Printf("  Starting worker for %s...\n", appName)
 
 		ctx, cancel := contextWithCancel()

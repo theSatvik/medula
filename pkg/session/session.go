@@ -140,10 +140,6 @@ func (s *Store) Next(app string) (*Session, error) {
 				continue
 			}
 
-			if app != "" && candidate.App != app {
-				continue
-			}
-
 			if candidate.NextRetryAt != nil && time.Now().Before(*candidate.NextRetryAt) {
 				continue
 			}

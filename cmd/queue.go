@@ -29,7 +29,6 @@ var queueAddCmd = &cobra.Command{
   echo "task" | medula queue add`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		app, _ := cmd.Flags().GetString("app")
 		var prompt string
 		if len(args) > 0 && args[0] != "" {
 			prompt = args[0]
@@ -48,7 +47,7 @@ var queueAddCmd = &cobra.Command{
 			return fmt.Errorf("open store: %w", err)
 		}
 		defer store.Close()
-		sess, err := store.Create(prompt, app)
+		sess, err := store.Create(prompt, "")
 		if err != nil {
 			return fmt.Errorf("create: %w", err)
 		}
@@ -121,20 +120,19 @@ var queueNextCmd = &cobra.Command{
 	Use:   "next",
 	Short: "Claim the next pending session",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		app, _ := cmd.Flags().GetString("app")
 		store, err := session.NewStore(session.DefaultDBPath())
 		if err != nil {
 			return fmt.Errorf("open store: %w", err)
 		}
 		defer store.Close()
-		sess, err := store.Next(app)
+		sess, err := store.Next("")
 		if err != nil {
 			return fmt.Errorf("next: %w", err)
 		}
 		if sess == nil {
 			return nil
 		}
-		fmt.Printf("%s\t%s\t%s\n", sess.QID, sess.App, sess.Prompt)
+		fmt.Printf("%s\t%s\n", sess.QID, sess.Prompt)
 		return nil
 	},
 }
@@ -186,14 +184,13 @@ var queueListCmd = &cobra.Command{
 	Aliases: []string{"ls"},
 	Short:   "List sessions",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		app, _ := cmd.Flags().GetString("app")
 		statusStr, _ := cmd.Flags().GetString("status")
 		store, err := session.NewStore(session.DefaultDBPath())
 		if err != nil {
 			return fmt.Errorf("open store: %w", err)
 		}
 		defer store.Close()
-		sessions, err := store.List(app, session.Status(statusStr))
+		sessions, err := store.List("", session.Status(statusStr))
 		if err != nil {
 			return fmt.Errorf("list: %w", err)
 		}
@@ -215,13 +212,8 @@ var queueListCmd = &cobra.Command{
 }
 
 func init() {
-	queueAddCmd.Flags().StringP("app", "a", "", "App tag")
-	queueDoneCmd.Flags().StringP("result", "r", "", "Completion result")
-	queueFailCmd.Flags().StringP("error", "e", "", "Error message")
 	queuePauseCmd.Flags().StringP("app", "a", "", "App name (required)")
 	queueResumeCmd.Flags().StringP("app", "a", "", "App name (required)")
-	queueNextCmd.Flags().StringP("app", "a", "", "Filter by app")
-	queueListCmd.Flags().StringP("app", "a", "", "Filter by app")
 	queueListCmd.Flags().StringP("status", "s", "", "Filter by status")
 
 	queueCmd.AddCommand(queueAddCmd)

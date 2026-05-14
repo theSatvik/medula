@@ -17,9 +17,18 @@ import (
 	"github.com/satvikshrivas/medula/pkg/worker"
 )
 
+func quickCount() int {
+	if s, err := session.NewStore(session.DefaultDBPath()); err == nil {
+		defer s.Close()
+		n, _ := s.Count()
+		return n
+	}
+	return 0
+}
+
 var (
-	startWorkers  []string
-	startCooldown time.Duration
+	startWorkerApps []string
+	startCooldown   time.Duration
 )
 
 var startCmd = &cobra.Command{
@@ -30,16 +39,15 @@ var startCmd = &cobra.Command{
 		initFileLogging()
 		log.Println("daemon starting")
 
-		store, err := session.NewStore(session.DefaultDBPath())
-		if err != nil {
-			return fmt.Errorf("init session store: %w", err)
-		}
-		defer store.Close()
-
-		recovered, _ := store.Recover()
-		if recovered > 0 {
-			fmt.Printf("  • Recovered %d orphaned session(s)\n", recovered)
-		}
+		func() {
+			if s, err := session.NewStore(session.DefaultDBPath()); err == nil {
+				n, _ := s.Recover()
+				if n > 0 {
+					fmt.Printf("  • Recovered %d orphaned session(s)\n", n)
+				}
+				s.Close()
+			}
+		}()
 
 		kpr := keeper.New()
 		if err := kpr.Start(); err != nil {
@@ -47,25 +55,24 @@ var startCmd = &cobra.Command{
 		}
 		fmt.Println("  • Keeper active (system will stay awake)")
 
-		pool := worker.NewPool(store)
+		pool := worker.NewPool()
 		pool.DefaultCooldown = startCooldown
-		for _, name := range startWorkers {
+
+		targets := startWorkerApps
+		if len(targets) == 0 {
+			targets = app.List()
+		}
+		for _, name := range targets {
 			if a := app.Get(name); a != nil {
 				if err := pool.Start(name); err != nil {
 					fmt.Printf("  ⚠ worker %s: %v\n", name, err)
 				} else {
 					fmt.Printf("  • Worker started: %s\n", name)
 				}
-			} else {
-				fmt.Printf("  ⚠ Unknown app: %s (available: %v)\n", name, app.List())
 			}
 		}
 
-		if len(startWorkers) == 0 {
-			fmt.Println("  • No workers (add --worker claude to auto-process)")
-		}
-
-		n, _ := store.Count()
+		n := quickCount()
 		healthTicker := time.NewTicker(60 * time.Second)
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -99,7 +106,7 @@ var startCmd = &cobra.Command{
 				for _, w := range workers {
 					workerLine += fmt.Sprintf(" %s:%s", w.App, w.State)
 				}
-				cur, _ := store.Count()
+				cur := quickCount()
 				if workerLine != "" || cur > 0 {
 					fmt.Printf("  [queue:%d%s] CPU: %.1f%% Mem: %.1f%%\n",
 						cur, workerLine, report.CPUUsage, report.MemoryUsage)
@@ -110,10 +117,10 @@ var startCmd = &cobra.Command{
 }
 
 func init() {
-	startCmd.Flags().StringSliceVarP(&startWorkers, "worker", "w", nil,
-		"Workers to start (claude, claudex, perplexity). Repeat: -w claude -w perplexity")
-	startCmd.Flags().DurationVarP(&startCooldown, "cooldown", "C", 30*time.Second,
-		"Cooldown between jobs per worker (e.g. 30s, 1m)")
+	startCmd.Flags().StringSliceVarP(&startWorkerApps, "worker", "w", nil,
+		"Workers to start (default: auto-detect installed apps)")
+	startCmd.Flags().DurationVarP(&startCooldown, "cooldown", "C", 15*time.Second,
+		"Cooldown between jobs per worker (e.g. 15s, 30s, 1m)")
 	rootCmd.AddCommand(startCmd)
 }
 

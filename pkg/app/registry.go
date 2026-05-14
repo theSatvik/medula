@@ -37,4 +37,5 @@ func init() {
 	Register("claude", func() Adapter { return &ClaudeDesktop{} })
 	Register("claudex", func() Adapter { return &ClaudexDesktop{} })
 	Register("perplexity", func() Adapter { return &PerplexityDesktop{} })
+	Register("codex", func() Adapter { return &CodexDesktop{} })
 }
