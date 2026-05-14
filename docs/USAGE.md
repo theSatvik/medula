@@ -148,10 +148,17 @@ It works by using AppleScript to copy the selection, then reading the clipboard.
 
 ```bash
 # One-time setup:
-bash scripts/install-service.sh
+medula setup
 ```
 
-Then go to **System Settings → Keyboard → Keyboard Shortcuts → Services**, find "Queue in Medula" under Text, and assign a hotkey (e.g. `⌥⇧M` / Option+Shift+M).
+That's it. It will:
+1. Create config
+2. Install the macOS Service
+3. Bind `⌥⇧M` (Option+Shift+M) as the hotkey
+4. Request Accessibility permissions if needed
+
+If the auto-binding doesn't work on your macOS version, it opens System Settings for you. The setting is under:
+**Services → Text → Queue in Medula**
 
 Now anywhere on macOS — Codex, browser, Notes, terminal — select text and hit your hotkey. It queues instantly.
 
