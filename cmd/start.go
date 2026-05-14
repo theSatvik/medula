@@ -27,9 +27,10 @@ func quickCount() int {
 }
 
 var (
-	startWorkerApps  []string
-	startCooldown    time.Duration
-	startResponseWait time.Duration
+	startWorkerApps    []string
+	startCooldown      time.Duration
+	startResponseWait  time.Duration
+	startPromptPrefix  string
 )
 
 var startCmd = &cobra.Command{
@@ -63,6 +64,7 @@ var startCmd = &cobra.Command{
 		pool.DefaultCooldown = startCooldown
 		pool.DefaultResponseWait = startResponseWait
 		pool.DefaultMaxQRetries = 2
+		pool.DefaultPromptPrefix = startPromptPrefix
 
 		targets := startWorkerApps
 		if len(targets) == 0 {
@@ -133,6 +135,9 @@ func init() {
 		"Cooldown between jobs per worker (e.g. 15s, 30s, 1m)")
 	startCmd.Flags().DurationVarP(&startResponseWait, "response-time", "R", 30*time.Second,
 		"Max time to wait for app response before marking complete (e.g. 30s, 1m, 2m)")
+	startCmd.Flags().StringVarP(&startPromptPrefix, "prompt-prefix", "P",
+		"IMPORTANT: Make all decisions yourself. Do NOT ask clarifying questions. Choose reasonable defaults and proceed.\n\n",
+		"Prefix to prepend to every prompt (set to '' to disable)")
 	rootCmd.AddCommand(startCmd)
 }
 

@@ -17,6 +17,7 @@ type Pool struct {
 	DefaultCooldown     time.Duration
 	DefaultResponseWait time.Duration
 	DefaultMaxQRetries  int
+	DefaultPromptPrefix string
 }
 
 func NewPool() *Pool {
@@ -49,6 +50,9 @@ func (p *Pool) Start(appName string) error {
 	}
 	if p.DefaultMaxQRetries > 0 {
 		w.MaxQuestionRetries = p.DefaultMaxQRetries
+	}
+	if p.DefaultPromptPrefix != "" {
+		w.PromptPrefix = p.DefaultPromptPrefix
 	}
 
 	p.workers[appName] = w

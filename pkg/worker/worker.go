@@ -66,7 +66,7 @@ func New(appName string, adapter app.Adapter) *Worker {
 		Cooldown:     15 * time.Second,
 		ResponseWait: 30 * time.Second,
 		MaxRetries:   3,
-		PromptPrefix:       "IMPORTANT: Make all decisions yourself. Do NOT ask clarifying questions. Choose reasonable defaults and proceed.\n\n",
+		PromptPrefix:       "",
 		MaxQuestionRetries: 2,
 		state:        StateIdle,
 		stateCh:      make(chan State, 4),
@@ -223,9 +223,14 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 			case <-time.After(pollInterval):
 			}
 
-			content, ok := checkResponseViaClipboard(sess.Prompt)
+			content, ok, rateLimited := checkResponseViaClipboard(sess.Prompt)
 			if !ok {
 				continue
+			}
+			if rateLimited {
+				log.Printf("[worker %s] rate limited detected", w.AppName)
+				return &app.AdapterError{Op: "response", App: w.AppName,
+					Err: fmt.Errorf("rate limited"), Retryable: true}
 			}
 			detected = true
 			conversationText = content
@@ -254,7 +259,7 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 	return fmt.Errorf("AI keeps asking questions after %d retries, needs input", w.MaxQuestionRetries+1)
 }
 
-func checkResponseViaClipboard(originalPrompt string) (string, bool) {
+func checkResponseViaClipboard(originalPrompt string) (string, bool, bool) {
 	clip, _ := exec.Command("pbpaste").Output()
 	before := strings.TrimSpace(string(clip))
 
@@ -274,10 +279,25 @@ end tell
 	cmd.Stdin = strings.NewReader(before)
 	cmd.Run()
 
-	if len(afterStr) > len(originalPrompt)+50 {
-		return afterStr, true
+	if len(afterStr) <= len(originalPrompt)+50 {
+		return "", false, false
 	}
-	return "", false
+
+	newContent := strings.TrimSpace(strings.TrimPrefix(afterStr, originalPrompt))
+	lower := strings.ToLower(newContent)
+
+	rateLimitKeywords := []string{
+		"rate limit", "rate_limit", "rate-limited", "rate_limited",
+		"too many requests", "too many", "429",
+		"slow down", "try again", "please wait",
+	}
+	for _, kw := range rateLimitKeywords {
+		if strings.Contains(lower, kw) {
+			return "", true, true
+		}
+	}
+
+	return afterStr, true, false
 }
 
 func asksQuestion(content, originalPrompt string) bool {

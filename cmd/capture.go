@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/satvikshrivas/medula/pkg/session"
@@ -149,12 +150,21 @@ end tell
 		return "", fmt.Errorf("read clipboard: %w", err)
 	}
 
-	text := strings.TrimSpace(string(out))
+	text := strings.TrimSpace(sanitizeText(string(out)))
 	if text == "" {
 		return "", fmt.Errorf("no text found — type in the app first, then run capture")
 	}
 
 	return text, nil
+}
+
+func sanitizeText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) || r == '\n' || r == '\t' || r == '\r' {
+			return r
+		}
+		return -1
+	}, s)
 }
 
 func init() {
