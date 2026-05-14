@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/config"
 	"github.com/satvikshrivas/medula/pkg/session"
 )
 
@@ -25,24 +23,7 @@ var setupCmd = &cobra.Command{
 		}
 
 		fmt.Println("\n── Step 1: Config ──")
-		cfg, err := config.Load()
-		if err != nil {
-			return fmt.Errorf("load config: %w", err)
-		}
-		fmt.Printf("  ✓ Config ready at %s (app: %s)\n", config.Path(), cfg.App)
-
-		if ask("  Set default app name? (current: " + cfg.App + ")") {
-			fmt.Print("  Enter app name [codex]: ")
-			reader := bufio.NewReader(os.Stdin)
-			app, _ := reader.ReadString('\n')
-			app = strings.TrimSpace(app)
-			if app == "" {
-				app = "codex"
-			}
-			cfg.App = app
-			cfg.Save()
-			fmt.Printf("  ✓ App set to: %s\n", app)
-		}
+		fmt.Println("  ✓ Medula has no configuration file — it just works.")
 
 		fmt.Println("\n── Step 2: macOS Service ──")
 		servicePath := filepath.Join(homeDir(), "Library", "Services", "Medula Capture.workflow")

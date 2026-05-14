@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/config"
 	"github.com/satvikshrivas/medula/pkg/health"
 	"github.com/satvikshrivas/medula/pkg/keeper"
 	"github.com/satvikshrivas/medula/pkg/session"
@@ -19,11 +18,6 @@ var startCmd = &cobra.Command{
 	Short: "Start the Medula daemon",
 	GroupID: "lifecycle",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.Load()
-		if err != nil {
-			return fmt.Errorf("load config: %w", err)
-		}
-
 		store, err := session.NewStore(session.DefaultDBPath())
 		if err != nil {
 			return fmt.Errorf("init session store: %w", err)
@@ -40,7 +34,6 @@ var startCmd = &cobra.Command{
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
-		fmt.Printf("  • App: %s\n", cfg.App)
 		n, _ := store.Count()
 		fmt.Printf("  • Sessions in queue: %d\n", n)
 		fmt.Println("\n✓ Medula running. Press Ctrl+C to stop.")

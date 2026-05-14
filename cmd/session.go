@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/config"
 	"github.com/satvikshrivas/medula/pkg/session"
 )
 
@@ -33,13 +32,6 @@ var sessionCreateCmd = &cobra.Command{
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		app, _ := cmd.Flags().GetString("app")
-		if app == "" {
-			cfg, err := config.Load()
-			if err != nil {
-				return fmt.Errorf("load config: %w", err)
-			}
-			app = cfg.App
-		}
 
 		var prompt string
 		if len(args) > 0 && args[0] != "" {
@@ -226,7 +218,7 @@ var sessionShowCmd = &cobra.Command{
 }
 
 func init() {
-	sessionCreateCmd.Flags().StringP("app", "a", "", "Assistant app name (defaults to config)")
+	sessionCreateCmd.Flags().StringP("app", "a", "", "Assistant app name (auto-detected by capture)")
 	sessionNextCmd.Flags().StringP("app", "a", "", "Filter by app")
 	sessionListCmd.Flags().StringP("app", "a", "", "Filter by app")
 	sessionListCmd.Flags().StringP("status", "s", "", "Filter by status (pending, claimed, completed, failed)")

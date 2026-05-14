@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/config"
 	"github.com/satvikshrivas/medula/pkg/session"
 )
 
@@ -14,29 +13,18 @@ var captureCmd = &cobra.Command{
 	Use:   "capture",
 	Short: "Capture selected text from the frontmost app and queue it",
 	Long: `Captures whatever text is currently selected in the active
-application (Codex, browser, terminal, etc.) and creates a
-session with it.
+application and creates a session with it.
 
-Uses macOS Accessibility (Cmd+C) to grab the selection.
-No argument needed — just select text and run:
+The frontmost app name is detected automatically and used as
+the session's app tag — no need to specify --app.
 
   medula capture
 
-Bind this to a hotkey via macOS System Settings:
-  Keyboard → Keyboard Shortcuts → Services → "Medula Capture"`,
+Bind this to a hotkey via 'medula setup'.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		app, _ := cmd.Flags().GetString("app")
-		if app == "" {
-			cfg, err := config.Load()
-			if err != nil {
-				return fmt.Errorf("load config: %w", err)
-			}
-			app = cfg.App
-		}
-
-		text, err := captureSelectedText()
+		text, app, err := captureSelectedText()
 		if err != nil {
-			return fmt.Errorf("capture text: %w", err)
+			return fmt.Errorf("capture: %w", err)
 		}
 
 		store, err := session.NewStore(session.DefaultDBPath())
@@ -49,12 +37,12 @@ Bind this to a hotkey via macOS System Settings:
 		if err != nil {
 			return fmt.Errorf("create session: %w", err)
 		}
-		fmt.Printf("✓ queued %s (%d chars)\n", sess.QID, len(text))
+		fmt.Printf("✓ queued %s (%s, %d chars)\n", sess.QID, app, len(text))
 		return nil
 	},
 }
 
-func captureSelectedText() (string, error) {
+func captureSelectedText() (text, app string, err error) {
 	script := `
 tell application "System Events"
 	set frontApp to name of first process whose frontmost is true
@@ -69,22 +57,35 @@ end tell
 delay 0.05
 `
 	if err := exec.Command("osascript", "-e", script).Run(); err != nil {
-		return "", fmt.Errorf("copy selection via AppleScript: %w", err)
+		return "", "", fmt.Errorf("copy selection: %w", err)
 	}
 
 	out, err := exec.Command("pbpaste").Output()
 	if err != nil {
-		return "", fmt.Errorf("read clipboard: %w", err)
+		return "", "", fmt.Errorf("read clipboard: %w", err)
 	}
 
-	text := strings.TrimSpace(string(out))
+	text = strings.TrimSpace(string(out))
 	if text == "" {
-		return "", fmt.Errorf("no text selected or clipboard is empty")
+		return "", "", fmt.Errorf("no text selected or clipboard is empty")
 	}
-	return text, nil
+
+	detectScript := `
+tell application "System Events"
+	set frontApp to name of first process whose frontmost is true
+	return frontApp
+end tell
+`
+	appOut, err := exec.Command("osascript", "-e", detectScript).Output()
+	if err != nil {
+		app = "unknown"
+	} else {
+		app = strings.TrimSpace(string(appOut))
+	}
+
+	return text, app, nil
 }
 
 func init() {
-	captureCmd.Flags().StringP("app", "a", "", "App tag (defaults to config)")
 	sessionCmd.AddCommand(captureCmd)
 }

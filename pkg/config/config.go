@@ -7,12 +7,10 @@ import (
 	"path/filepath"
 )
 
-type Config struct {
-	App string `json:"app"`
-}
+type Config struct{}
 
 func Default() *Config {
-	return &Config{App: "codex"}
+	return &Config{}
 }
 
 func Dir() string {
@@ -25,6 +23,9 @@ func Path() string {
 }
 
 func Load() (*Config, error) {
+	if err := os.MkdirAll(Dir(), 0755); err != nil {
+		return nil, fmt.Errorf("create config dir: %w", err)
+	}
 	data, err := os.ReadFile(Path())
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -36,13 +37,9 @@ func Load() (*Config, error) {
 		}
 		return nil, fmt.Errorf("read config: %w", err)
 	}
-
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
-	}
-	if cfg.App == "" {
-		cfg.App = Default().App
 	}
 	return &cfg, nil
 }
@@ -59,14 +56,4 @@ func (c *Config) Save() error {
 		return fmt.Errorf("write config: %w", err)
 	}
 	return nil
-}
-
-func (c *Config) Set(key, value string) error {
-	switch key {
-	case "app":
-		c.App = value
-	default:
-		return fmt.Errorf("unknown config key: %s", key)
-	}
-	return c.Save()
 }
