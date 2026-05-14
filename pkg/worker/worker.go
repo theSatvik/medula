@@ -225,7 +225,7 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 			case <-time.After(pollInterval):
 			}
 
-			content, ok, rateLimited, rlMsg := checkResponseViaClipboard(sess.Prompt)
+			content, ok, rateLimited, rlMsg := checkResponseViaClipboard(sess.Prompt, w.Adapter.BundleID())
 			if !ok {
 				continue
 			}
@@ -266,18 +266,28 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 	return fmt.Errorf("AI keeps asking questions after %d retries, needs input", w.MaxQuestionRetries+1)
 }
 
-func checkResponseViaClipboard(originalPrompt string) (string, bool, bool, string) {
+func checkResponseViaClipboard(originalPrompt, bundleID string) (string, bool, bool, string) {
 	clip, _ := exec.Command("pbpaste").Output()
 	before := strings.TrimSpace(string(clip))
 
-	exec.Command("osascript", "-e", `
+	activateScript := ""
+	if bundleID != "" {
+		activateScript = fmt.Sprintf(`
+tell application id "%s"
+	activate
+end tell
+delay 0.3
+`, bundleID)
+	}
+	fullScript := activateScript + `
 tell application "System Events"
 	keystroke "a" using command down
-	delay 0.1
+	delay 0.15
 	keystroke "c" using command down
-	delay 0.1
+	delay 0.15
 end tell
-`).Run()
+`
+	exec.Command("osascript", "-e", fullScript).Run()
 
 	after, _ := exec.Command("pbpaste").Output()
 	afterStr := strings.TrimSpace(string(after))
