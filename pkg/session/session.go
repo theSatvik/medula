@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -41,10 +42,11 @@ func WakeDaemon() {
 type Status string
 
 const (
-	StatusPending   Status = "pending"
-	StatusClaimed   Status = "claimed"
-	StatusCompleted Status = "completed"
-	StatusFailed    Status = "failed"
+	StatusPending    Status = "pending"
+	StatusClaimed    Status = "claimed"
+	StatusCompleted  Status = "completed"
+	StatusFailed     Status = "failed"
+	StatusNeedsInput Status = "needs_input"
 )
 
 var RetryDelays = []time.Duration{
@@ -126,7 +128,7 @@ func (s *Store) Create(prompt, app string) (*Session, error) {
 		if err := b.Put([]byte(qid), data); err != nil {
 			return err
 		}
-		if err := indexStatus(tx, qid, StatusPending); err != nil {
+		if err := indexStatusAt(tx, qid, StatusPending, sess.CreatedAt); err != nil {
 			return err
 		}
 		if app != "" {
@@ -158,8 +160,12 @@ func (s *Store) Next(app string) (*Session, error) {
 		cursor := statusBucket.Cursor()
 
 		prefix := []byte(string(StatusPending) + "/")
-		for k, _ := cursor.Seek(prefix); k != nil && len(k) > len(prefix); k, _ = cursor.Next() {
-			qid := string(k[len(prefix):])
+		for k, _ := cursor.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = cursor.Next() {
+			parts := bytes.Split(k, []byte("-"))
+			if len(parts) < 2 {
+				continue
+			}
+			qid := string(parts[len(parts)-1])
 			sessData := tx.Bucket([]byte("sessions")).Get([]byte(qid))
 			if sessData == nil {
 				continue
@@ -440,6 +446,26 @@ func (s *Store) Recover() (int, error) {
 	return recovered, nil
 }
 
+func (s *Store) UpdateStatus(qid string, status Status) error {
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("sessions"))
+		data := b.Get([]byte(qid))
+		if data == nil {
+			return fmt.Errorf("session %s not found", qid)
+		}
+		var sess Session
+		if err := json.Unmarshal(data, &sess); err != nil {
+			return err
+		}
+		removeIndexStatus(tx, qid, sess.Status)
+		sess.Status = status
+		updated, _ := json.Marshal(sess)
+		b.Put([]byte(qid), updated)
+		indexStatus(tx, qid, status)
+		return nil
+	})
+}
+
 func (s *Store) Pause(app string) error {
 	return s.db.Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket([]byte("paused_apps"))
@@ -478,12 +504,26 @@ func (s *Store) ListPaused() ([]string, error) {
 
 func indexStatus(tx *bbolt.Tx, qid string, status Status) error {
 	b := tx.Bucket([]byte("by_status"))
-	return b.Put([]byte(string(status)+"/"+qid), []byte{})
+	tag := fmt.Sprintf("%s/%020d-%s", string(status), time.Now().UnixNano(), qid)
+	return b.Put([]byte(tag), []byte{})
+}
+
+func indexStatusAt(tx *bbolt.Tx, qid string, status Status, at time.Time) error {
+	b := tx.Bucket([]byte("by_status"))
+	tag := fmt.Sprintf("%s/%020d-%s", string(status), at.UnixNano(), qid)
+	return b.Put([]byte(tag), []byte{})
 }
 
 func removeIndexStatus(tx *bbolt.Tx, qid string, status Status) error {
 	b := tx.Bucket([]byte("by_status"))
-	return b.Delete([]byte(string(status) + "/" + qid))
+	c := b.Cursor()
+	prefix := []byte(string(status) + "/")
+	for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
+		if bytes.HasSuffix(k, []byte("-"+qid)) {
+			return c.Delete()
+		}
+	}
+	return nil
 }
 
 func indexApp(tx *bbolt.Tx, qid, app string) error {

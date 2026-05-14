@@ -49,6 +49,7 @@ type Worker struct {
 	Cooldown     time.Duration
 	ResponseWait time.Duration
 	MaxRetries   int
+	PromptPrefix string
 
 	state    State
 	stateCh  chan State
@@ -64,6 +65,7 @@ func New(appName string, adapter app.Adapter) *Worker {
 		Cooldown:     15 * time.Second,
 		ResponseWait: 30 * time.Second,
 		MaxRetries:   3,
+		PromptPrefix: "IMPORTANT: Make all decisions yourself. Do NOT ask clarifying questions. Choose reasonable defaults and proceed.\n\n",
 		state:        StateIdle,
 		stateCh:      make(chan State, 4),
 	}
@@ -135,7 +137,13 @@ func (w *Worker) Start(ctx context.Context) {
 		err = w.execute(ctx, sess)
 		if err != nil {
 			w.lastErr = err
-			if isRetryable(err) && sess.RetryCount < w.MaxRetries {
+			if strings.Contains(err.Error(), "needs input") {
+				if s, e := w.openStore(); e == nil {
+					s.UpdateStatus(sess.QID, session.StatusNeedsInput)
+					s.Close()
+				}
+				log.Printf("[worker %s] %s needs input", w.AppName, sess.QID)
+			} else if isRetryable(err) && sess.RetryCount < w.MaxRetries {
 				if s, e := w.openStore(); e == nil {
 					s.Retry(sess.QID)
 					s.Close()
@@ -179,8 +187,13 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 		}
 	}
 
+	fullPrompt := sess.Prompt
+	if w.PromptPrefix != "" {
+		fullPrompt = w.PromptPrefix + sess.Prompt
+	}
+
 	w.setState(StateInjecting)
-	if err := w.Adapter.Inject(ctx, sess.Prompt); err != nil {
+	if err := w.Adapter.Inject(ctx, fullPrompt); err != nil {
 		return fmt.Errorf("inject: %w", err)
 	}
 
@@ -193,7 +206,6 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 	log.Printf("[worker %s] waiting for response (max %s)", w.AppName, maxWait)
 	deadline := time.Now().Add(maxWait)
 
-	// Wait until the conversation has grown (response appeared) or timeout
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
@@ -201,18 +213,25 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 		case <-time.After(pollInterval):
 		}
 
-		hasResponse := checkResponseViaClipboard(sess.Prompt)
-		if hasResponse {
-			log.Printf("[worker %s] response detected", w.AppName)
-			return nil
+		content, ok := checkResponseViaClipboard(sess.Prompt)
+		if !ok {
+			continue
 		}
+
+		if asksQuestion(content, sess.Prompt) {
+			log.Printf("[worker %s] response contains a question — marking needs_input", w.AppName)
+			return &app.AdapterError{Op: "response", App: w.AppName, Err: fmt.Errorf("AI asked a question, needs input"), Retryable: false}
+		}
+
+		log.Printf("[worker %s] response detected", w.AppName)
+		return nil
 	}
 
 	log.Printf("[worker %s] response wait timeout (%s)", w.AppName, maxWait)
 	return nil
 }
 
-func checkResponseViaClipboard(originalPrompt string) bool {
+func checkResponseViaClipboard(originalPrompt string) (string, bool) {
 	clip, _ := exec.Command("pbpaste").Output()
 	before := strings.TrimSpace(string(clip))
 
@@ -228,15 +247,49 @@ end tell
 	after, _ := exec.Command("pbpaste").Output()
 	afterStr := strings.TrimSpace(string(after))
 
-	// Restore original clipboard
 	cmd := exec.Command("pbcopy")
 	cmd.Stdin = strings.NewReader(before)
 	cmd.Run()
 
-	// If the conversation content grew significantly, response appeared
 	if len(afterStr) > len(originalPrompt)+50 {
+		return afterStr, true
+	}
+	return "", false
+}
+
+func asksQuestion(content, originalPrompt string) bool {
+	response := strings.TrimSpace(strings.TrimPrefix(content, originalPrompt))
+	if response == "" {
+		return false
+	}
+	response = strings.TrimSpace(response)
+
+	lastLine := response
+	lines := strings.Split(response, "\n")
+	if len(lines) > 1 {
+		lastLine = strings.TrimSpace(lines[len(lines)-1])
+	}
+
+	if strings.HasSuffix(lastLine, "?") {
 		return true
 	}
+
+	questionStarters := []string{"which", "what", "how", "could you", "can you", "would you", "do you", "please specify", "please choose", "please select", "pick one", "choose one", "select one"}
+	lower := strings.ToLower(lastLine)
+	for _, qs := range questionStarters {
+		if strings.HasPrefix(lower, qs) {
+			return true
+		}
+		if strings.Contains(lower, qs) && strings.HasSuffix(lastLine, "?") {
+			return true
+		}
+	}
+
+	qs := strings.Count(response, "?")
+	if qs >= 2 {
+		return true
+	}
+
 	return false
 }
 

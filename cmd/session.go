@@ -163,6 +163,8 @@ func statusIcon(s *session.Session) string {
 		return "✓"
 	case session.StatusFailed:
 		return "✗"
+	case session.StatusNeedsInput:
+		return "?" 
 	}
 	return "?"
 }
@@ -170,6 +172,9 @@ func statusIcon(s *session.Session) string {
 func statusLabel(s *session.Session) string {
 	if s.NextRetryAt != nil && s.Status == session.StatusPending {
 		return "backoff"
+	}
+	if s.Status == session.StatusNeedsInput {
+		return "needs you"
 	}
 	return string(s.Status)
 }
