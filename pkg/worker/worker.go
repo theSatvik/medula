@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/satvikshrivas/medula/pkg/app"
+	"github.com/satvikshrivas/medula/pkg/mac"
 	"github.com/satvikshrivas/medula/pkg/session"
 )
 
@@ -45,6 +46,7 @@ type Worker struct {
 	Adapter      app.Adapter
 	PollInterval time.Duration
 	Cooldown     time.Duration
+	ResponseWait time.Duration
 	MaxRetries   int
 
 	state    State
@@ -58,7 +60,8 @@ func New(appName string, adapter app.Adapter) *Worker {
 		AppName:      appName,
 		Adapter:      adapter,
 		PollInterval: 5 * time.Second,
-		Cooldown:     30 * time.Second,
+		Cooldown:     15 * time.Second,
+		ResponseWait: 30 * time.Second,
 		MaxRetries:   3,
 		state:        StateIdle,
 		stateCh:      make(chan State, 4),
@@ -178,6 +181,26 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 	w.setState(StateInjecting)
 	if err := w.Adapter.Inject(ctx, sess.Prompt); err != nil {
 		return fmt.Errorf("inject: %w", err)
+	}
+
+	bundleID := w.Adapter.BundleID()
+	busyTimeout := w.ResponseWait
+	if busyTimeout < 10*time.Second {
+		busyTimeout = 10 * time.Second
+	}
+	busyCtx, cancel := context.WithTimeout(ctx, busyTimeout)
+	defer cancel()
+
+	for {
+		if !mac.IsAppBusy(bundleID) {
+			break
+		}
+		select {
+		case <-busyCtx.Done():
+			log.Printf("[worker %s] response wait timed out after %s", w.AppName, busyTimeout)
+			return nil
+		case <-time.After(2 * time.Second):
+		}
 	}
 
 	return nil

@@ -11,10 +11,11 @@ import (
 )
 
 type Pool struct {
-	mu              sync.Mutex
-	workers         map[string]*Worker
-	cancels         map[string]context.CancelFunc
-	DefaultCooldown time.Duration
+	mu                sync.Mutex
+	workers           map[string]*Worker
+	cancels           map[string]context.CancelFunc
+	DefaultCooldown   time.Duration
+	DefaultResponseWait time.Duration
 }
 
 func NewPool() *Pool {
@@ -41,6 +42,9 @@ func (p *Pool) Start(appName string) error {
 	w := New(appName, adapter)
 	if p.DefaultCooldown > 0 {
 		w.Cooldown = p.DefaultCooldown
+	}
+	if p.DefaultResponseWait > 0 {
+		w.ResponseWait = p.DefaultResponseWait
 	}
 
 	p.workers[appName] = w

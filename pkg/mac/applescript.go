@@ -34,6 +34,28 @@ func Keystroke(keys string, modifiers ...string) error {
 	return exec.Command("osascript", "-e", script).Run()
 }
 
+func IsAppBusy(bundleID string) bool {
+	script := fmt.Sprintf(`
+tell application "System Events"
+	try
+		set appProc to first process whose bundle identifier is "%s"
+		if exists (button "Stop" of window 1 of appProc) then
+			return "busy"
+		end if
+		if exists (button "Cancel" of window 1 of appProc) then
+			return "busy"
+		end if
+	end try
+end tell
+return "idle"
+`, bundleID)
+	out, err := exec.Command("osascript", "-e", script).Output()
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(out)) == "busy"
+}
+
 func KeyCode(code int, modifiers ...string) error {
 	var modList string
 	if len(modifiers) > 0 {

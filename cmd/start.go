@@ -27,8 +27,9 @@ func quickCount() int {
 }
 
 var (
-	startWorkerApps []string
-	startCooldown   time.Duration
+	startWorkerApps  []string
+	startCooldown    time.Duration
+	startResponseWait time.Duration
 )
 
 var startCmd = &cobra.Command{
@@ -60,6 +61,7 @@ var startCmd = &cobra.Command{
 
 		pool := worker.NewPool()
 		pool.DefaultCooldown = startCooldown
+		pool.DefaultResponseWait = startResponseWait
 
 		targets := startWorkerApps
 		if len(targets) == 0 {
@@ -128,6 +130,8 @@ func init() {
 		"Workers to start (default: auto-detect installed apps)")
 	startCmd.Flags().DurationVarP(&startCooldown, "cooldown", "C", 15*time.Second,
 		"Cooldown between jobs per worker (e.g. 15s, 30s, 1m)")
+	startCmd.Flags().DurationVarP(&startResponseWait, "response-time", "R", 30*time.Second,
+		"Max time to wait for app response before marking complete (e.g. 30s, 1m, 2m)")
 	rootCmd.AddCommand(startCmd)
 }
 
