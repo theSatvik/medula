@@ -40,7 +40,7 @@ The dialog remembers your app choice for the session.`,
 		}
 		defer store.Close()
 
-		sess, err := store.Create(text, app)
+		sess, err := store.CreateNotify(text, app)
 		if err != nil {
 			return fmt.Errorf("create session: %w", err)
 		}

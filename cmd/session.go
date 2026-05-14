@@ -53,7 +53,7 @@ var sessionCreateCmd = &cobra.Command{
 		}
 		defer store.Close()
 
-		sess, err := store.Create(prompt, app)
+		sess, err := store.CreateNotify(prompt, app)
 		if err != nil {
 			return fmt.Errorf("create session: %w", err)
 		}

@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -15,6 +16,26 @@ import (
 func DefaultDBPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "medula", "medula.db")
+}
+
+func DefaultPIDPath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "medula", "medula.pid")
+}
+
+func WakeDaemon() {
+	data, err := os.ReadFile(DefaultPIDPath())
+	if err != nil {
+		return
+	}
+	pid := 0
+	fmt.Sscanf(string(data), "%d", &pid)
+	if pid > 0 {
+		proc, err := os.FindProcess(pid)
+		if err == nil {
+			proc.Signal(syscall.SIGUSR1)
+		}
+	}
 }
 
 type Status string
@@ -121,6 +142,14 @@ func (s *Store) Create(prompt, app string) (*Session, error) {
 	return sess, nil
 }
 
+func (s *Store) CreateNotify(prompt, app string) (*Session, error) {
+	sess, err := s.Create(prompt, app)
+	if err == nil {
+		WakeDaemon()
+	}
+	return sess, err
+}
+
 func (s *Store) Next(app string) (*Session, error) {
 	var sess *Session
 
@@ -137,6 +166,10 @@ func (s *Store) Next(app string) (*Session, error) {
 			}
 			var candidate Session
 			if err := json.Unmarshal(sessData, &candidate); err != nil {
+				continue
+			}
+
+			if app != "" && candidate.App != app {
 				continue
 			}
 
@@ -301,6 +334,7 @@ func (s *Store) Retry(qid string) (*Session, error) {
 	}); err != nil {
 		return nil, err
 	}
+	WakeDaemon()
 	return sess, nil
 }
 

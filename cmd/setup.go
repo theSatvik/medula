@@ -16,10 +16,10 @@ var setupCmd = &cobra.Command{
 	Short:   "One-time setup: install service, bind hotkey, configure",
 	GroupID: "lifecycle",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		confirmed := ask("\n  Medula Setup will:\n" +
-			"    1. Install 'Medula Capture' macOS Service\n" +
-			"    2. Bind Option+Shift+M as the capture hotkey\n" +
-			"    3. Request Accessibility permission if needed\n\n  Proceed?")
+	confirmed := ask("\n  Medula Setup will:\n" +
+		"    1. Install 'Medula Capture' macOS Service\n" +
+		"    2. Bind Cmd+Option+M as the capture hotkey\n" +
+		"    3. Request Accessibility permission if needed\n\n  Proceed?")
 		if !confirmed {
 			fmt.Println("  Cancelled.")
 			return nil
@@ -29,18 +29,19 @@ var setupCmd = &cobra.Command{
 		installService()
 		fmt.Println("  ✓ Medula Capture service installed")
 
-	fmt.Println("\n── Step 2: Hotkey (Option+Shift+M) ──")
+	fmt.Println("\n── Step 2: Hotkey (Cmd+Option+M) ──")
 	bindHotkey()
-	exec.Command("osascript", "-e", `display notification "Hotkey Option+Shift+M set up for Medula Capture" with title "Medula"`).Run()
+	exec.Command("osascript", "-e", `display notification "Hotkey set up for Medula Capture" with title "Medula"`).Run()
+	installSkhd()
 
-		fmt.Println("\n── Step 3: Permissions ──")
+	fmt.Println("\n── Step 3: Permissions ──")
 		checkPermissions()
 
 		fmt.Println("\n── Step 4: Verify ──")
 		runDiagnostics()
 
-		fmt.Println("\n✓ Setup done. Select any text on your screen and press Option+Shift+M.")
-		fmt.Println("  Then run: medula session list")
+	fmt.Println("\n✓ Setup done. Select any text on your screen and press Cmd+Option+M.")
+	fmt.Println("  Then run: medula queue list")
 		return nil
 	},
 }
@@ -154,17 +155,42 @@ medula capture</string>
 func bindHotkey() {
 	defaultsCmd := exec.Command("defaults", "write", "com.apple.services",
 		"NSUserKeyEquivalents", "-dict-add",
-		"Medula Capture", "~$m")
+		"Medula Capture", "@~m")
 	if out, err := defaultsCmd.CombinedOutput(); err != nil {
 		fmt.Printf("  ⚠ Auto-bind failed: %s\n", strings.TrimSpace(string(out)))
 		fmt.Println("  → Open System Settings → Keyboard → Keyboard Shortcuts → Services")
-		fmt.Println("    Find 'Queue in Medula' under Text, click (none), press ⌥⇧M")
+		fmt.Println("    Find 'Queue in Medula' under Text, click (none), press ⌘⌥M")
 		exec.Command("open", "x-apple.systempreferences:com.apple.preference.keyboard?Services").Run()
 		ask("  Press Enter after binding the hotkey")
 	} else {
 		exec.Command("/usr/bin/killall", "pbs", "cfprefsd").Run()
-		fmt.Println("  ✓ Option+Shift+M bound")
+		fmt.Println("  ✓ Cmd+Option+M bound")
 	}
+}
+
+func installSkhd() {
+	home := homeDir()
+	skhdrc := filepath.Join(home, ".skhdrc")
+	if _, err := os.Stat(skhdrc); err == nil {
+		return
+	}
+	if !ask("  Install skhd for reliable global hotkey? (brew install)") {
+		return
+	}
+	if out, err := exec.Command("brew", "install", "koekeishiya/formulae/skhd").CombinedOutput(); err != nil {
+		fmt.Printf("  ⚠ skhd install failed: %s\n", strings.TrimSpace(string(out)))
+		return
+	}
+	medulaBin, _ := exec.LookPath("medula")
+	if medulaBin == "" {
+		medulaBin = home + "/go/bin/medula"
+	}
+	config := fmt.Sprintf(`# Medula: Cmd+Option+M to capture from Codex
+alt - cmd : m = %s capture --app codex
+`, medulaBin)
+	os.WriteFile(skhdrc, []byte(config), 0644)
+	exec.Command("brew", "services", "start", "skhd").Run()
+	fmt.Println("  ✓ skhd installed, Cmd+Option+M bound via skhd")
 }
 
 func checkPermissions() {

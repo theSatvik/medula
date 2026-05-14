@@ -47,7 +47,7 @@ var queueAddCmd = &cobra.Command{
 			return fmt.Errorf("open store: %w", err)
 		}
 		defer store.Close()
-		sess, err := store.Create(prompt, "")
+		sess, err := store.CreateNotify(prompt, "")
 		if err != nil {
 			return fmt.Errorf("create: %w", err)
 		}
@@ -205,7 +205,50 @@ var queueListCmd = &cobra.Command{
 			}
 			icon := statusIcon(s)
 			label := statusLabel(s)
-			fmt.Printf("  %s  %s  %-6s  %-12s  %s\n", icon, s.QID, label, s.App, prompt)
+			appName := s.App
+			if appName == "" {
+				appName = "?"
+			}
+			fmt.Printf("  %s  %s  %-6s  %-10s  %s\n", icon, s.QID, label, appName, prompt)
+		}
+		return nil
+	},
+}
+
+var queueShowCmd = &cobra.Command{
+	Use:   "show <qid>",
+	Short: "Show full session details",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		store, err := session.NewStore(session.DefaultDBPath())
+		if err != nil {
+			return fmt.Errorf("open store: %w", err)
+		}
+		defer store.Close()
+		sess, err := store.Get(args[0])
+		if err != nil {
+			return fmt.Errorf("get: %w", err)
+		}
+		fmt.Printf("QID:      %s\n", sess.QID)
+		fmt.Printf("Status:   %s\n", sess.Status)
+		if sess.RetryCount > 0 {
+			fmt.Printf("Retries:  %d\n", sess.RetryCount)
+		}
+		fmt.Printf("Created:  %s\n", sess.CreatedAt.Format("2006-01-02 15:04:05"))
+		if sess.ClaimedAt != nil {
+			fmt.Printf("Claimed:  %s\n", sess.ClaimedAt.Format("2006-01-02 15:04:05"))
+		}
+		if sess.CompletedAt != nil {
+			fmt.Printf("Done:     %s\n", sess.CompletedAt.Format("2006-01-02 15:04:05"))
+		}
+		if sess.Error != "" {
+			fmt.Printf("Error:    %s\n", sess.Error)
+		}
+		fmt.Println("\nPrompt:")
+		fmt.Println(sess.Prompt)
+		if sess.Result != "" {
+			fmt.Println("\nResult:")
+			fmt.Println(sess.Result)
 		}
 		return nil
 	},
@@ -224,6 +267,7 @@ func init() {
 	queueCmd.AddCommand(queueResumeCmd)
 	queueCmd.AddCommand(queueNextCmd)
 	queueCmd.AddCommand(queueListCmd)
+	queueCmd.AddCommand(queueShowCmd)
 
 	rootCmd.AddCommand(queueCmd)
 }

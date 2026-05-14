@@ -47,7 +47,7 @@ var doctorCmd = &cobra.Command{
 
 		svcOut, _ := exec.Command("defaults", "read", "com.apple.services", "NSUserKeyEquivalents").Output()
 		if strings.Contains(string(svcOut), "Medula Capture") {
-			fmt.Println("✓  Hotkey: Option+Shift+M registered")
+			fmt.Println("✓  Hotkey: Cmd+Option+M registered")
 		} else {
 			fmt.Println("✗  Hotkey: not registered (run 'medula setup')")
 			ok = false

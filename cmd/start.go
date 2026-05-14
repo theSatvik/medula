@@ -39,6 +39,9 @@ var startCmd = &cobra.Command{
 		initFileLogging()
 		log.Println("daemon starting")
 
+		os.WriteFile(session.DefaultPIDPath(), []byte(fmt.Sprintf("%d", os.Getpid())), 0644)
+		defer os.Remove(session.DefaultPIDPath())
+
 		func() {
 			if s, err := session.NewStore(session.DefaultDBPath()); err == nil {
 				n, _ := s.Recover()
@@ -75,14 +78,18 @@ var startCmd = &cobra.Command{
 		n := quickCount()
 		healthTicker := time.NewTicker(60 * time.Second)
 		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGUSR1)
 
 		fmt.Printf("  • Sessions in queue: %d\n", n)
 		fmt.Println("\n✓ Medula running. Press Ctrl+C to stop.")
 
 		for {
 			select {
-			case <-sigCh:
+			case s := <-sigCh:
+				if s == syscall.SIGUSR1 {
+					log.Println("received wake signal")
+					continue
+				}
 				fmt.Println("\n  Shutting down...")
 				log.Println("daemon shutting down")
 				pool.StopAll()
