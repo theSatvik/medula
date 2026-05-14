@@ -18,11 +18,11 @@ var startCmd = &cobra.Command{
 	Short: "Start the Medula daemon",
 	GroupID: "lifecycle",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		store, err := session.NewStore(session.DefaultDBPath())
-		if err != nil {
-			return fmt.Errorf("init session store: %w", err)
+		n := 0
+		if store, err := session.NewStore(session.DefaultDBPath()); err == nil {
+			n, _ = store.Count()
+			store.Close()
 		}
-		defer store.Close()
 
 		kpr := keeper.New()
 		if err := kpr.Start(); err != nil {
@@ -34,7 +34,6 @@ var startCmd = &cobra.Command{
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
-		n, _ := store.Count()
 		fmt.Printf("  • Sessions in queue: %d\n", n)
 		fmt.Println("\n✓ Medula running. Press Ctrl+C to stop.")
 
@@ -43,7 +42,6 @@ var startCmd = &cobra.Command{
 			case <-sigCh:
 				fmt.Println("\n  Shutting down...")
 				kpr.Stop()
-				store.Close()
 				fmt.Println("✓ Medula stopped")
 				return nil
 			case <-healthTicker.C:
@@ -55,6 +53,13 @@ var startCmd = &cobra.Command{
 					fmt.Println("  ⚠ Health issues:")
 					for _, issue := range report.Issues {
 						fmt.Printf("    - %s\n", issue)
+					}
+				}
+				if store, err := session.NewStore(session.DefaultDBPath()); err == nil {
+					cur, _ := store.Count()
+					store.Close()
+					if cur != n {
+						n = cur
 					}
 				}
 				if n > 0 {
