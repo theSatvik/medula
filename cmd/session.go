@@ -2,6 +2,9 @@ package cmd
 
 import (
 	"fmt"
+	"io"
+	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/satvikshrivas/medula/pkg/config"
@@ -18,8 +21,16 @@ var sessionCmd = &cobra.Command{
 
 var sessionCreateCmd = &cobra.Command{
 	Use:   "create [prompt]",
-	Short: "Create a new session with a prompt",
-	Args:  cobra.MinimumNArgs(1),
+	Short: "Create a new session with a prompt (reads stdin if no arg given)",
+	Long: `Create a session. The prompt comes from:
+
+  1. The first argument:  medula session create "refactor auth"
+  2. Or stdin:            echo "refactor auth" | medula session create
+                          cat task.txt | medula session create
+                          pbpaste | medula session create
+
+  Returns the 6-character QID on success.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		app, _ := cmd.Flags().GetString("app")
 		if app == "" {
@@ -30,13 +41,27 @@ var sessionCreateCmd = &cobra.Command{
 			app = cfg.App
 		}
 
+		var prompt string
+		if len(args) > 0 && args[0] != "" {
+			prompt = args[0]
+		} else {
+			data, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return fmt.Errorf("read stdin: %w", err)
+			}
+			prompt = strings.TrimSpace(string(data))
+			if prompt == "" {
+				return fmt.Errorf("no prompt provided — pass as argument or pipe to stdin")
+			}
+		}
+
 		store, err := session.NewStore(session.DefaultDBPath())
 		if err != nil {
 			return fmt.Errorf("open session store: %w", err)
 		}
 		defer store.Close()
 
-		sess, err := store.Create(args[0], app)
+		sess, err := store.Create(prompt, app)
 		if err != nil {
 			return fmt.Errorf("create session: %w", err)
 		}

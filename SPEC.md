@@ -97,6 +97,7 @@ When `session retry <qid>` is called, Medula waits before offering the session a
 |---------|-------------|
 | `medula config show` | Show config |
 | `medula config set app <name>` | Set default app name |
+| `medula capture` | Capture selected text from any app and queue it |
 
 ## Configuration
 
