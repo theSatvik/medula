@@ -49,7 +49,8 @@ type Worker struct {
 	Cooldown     time.Duration
 	ResponseWait time.Duration
 	MaxRetries   int
-	PromptPrefix string
+	PromptPrefix       string
+	MaxQuestionRetries int
 
 	state    State
 	stateCh  chan State
@@ -65,7 +66,8 @@ func New(appName string, adapter app.Adapter) *Worker {
 		Cooldown:     15 * time.Second,
 		ResponseWait: 30 * time.Second,
 		MaxRetries:   3,
-		PromptPrefix: "IMPORTANT: Make all decisions yourself. Do NOT ask clarifying questions. Choose reasonable defaults and proceed.\n\n",
+		PromptPrefix:       "IMPORTANT: Make all decisions yourself. Do NOT ask clarifying questions. Choose reasonable defaults and proceed.\n\n",
+		MaxQuestionRetries: 2,
 		state:        StateIdle,
 		stateCh:      make(chan State, 4),
 	}
@@ -187,48 +189,68 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 		}
 	}
 
-	fullPrompt := sess.Prompt
-	if w.PromptPrefix != "" {
-		fullPrompt = w.PromptPrefix + sess.Prompt
-	}
+	for attempt := 0; attempt <= w.MaxQuestionRetries; attempt++ {
+		fullPrompt := sess.Prompt
+		if w.PromptPrefix != "" {
+			if attempt == 0 {
+				fullPrompt = w.PromptPrefix + sess.Prompt
+			} else {
+				warning := fmt.Sprintf("You asked a question instead of deciding. I need you to make the decision yourself. You have %d more attempts.\n\n", w.MaxQuestionRetries-attempt)
+				fullPrompt = warning + sess.Prompt
+			}
+		}
 
-	w.setState(StateInjecting)
-	if err := w.Adapter.Inject(ctx, fullPrompt); err != nil {
-		return fmt.Errorf("inject: %w", err)
-	}
+		w.setState(StateInjecting)
+		if err := w.Adapter.Inject(ctx, fullPrompt); err != nil {
+			return fmt.Errorf("inject: %w", err)
+		}
 
-	pollInterval := 5 * time.Second
-	maxWait := w.ResponseWait
-	if maxWait < 10*time.Second {
-		maxWait = 10 * time.Second
-	}
+		pollInterval := 5 * time.Second
+		maxWait := w.ResponseWait
+		if maxWait < 10*time.Second {
+			maxWait = 10 * time.Second
+		}
 
-	log.Printf("[worker %s] waiting for response (max %s)", w.AppName, maxWait)
-	deadline := time.Now().Add(maxWait)
+		log.Printf("[worker %s] attempt %d, waiting for response (max %s)", w.AppName, attempt+1, maxWait)
+		deadline := time.Now().Add(maxWait)
+		detected := false
+		var conversationText string
 
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
+		for time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(pollInterval):
+			}
+
+			content, ok := checkResponseViaClipboard(sess.Prompt)
+			if !ok {
+				continue
+			}
+			detected = true
+			conversationText = content
+			break
+		}
+
+		if !detected {
+			log.Printf("[worker %s] response wait timeout (%s)", w.AppName, maxWait)
 			return nil
-		case <-time.After(pollInterval):
 		}
 
-		content, ok := checkResponseViaClipboard(sess.Prompt)
-		if !ok {
-			continue
+		if w.PromptPrefix == "" || attempt >= w.MaxQuestionRetries {
+			log.Printf("[worker %s] response detected", w.AppName)
+			return nil
 		}
 
-		if asksQuestion(content, sess.Prompt) {
-			log.Printf("[worker %s] response contains a question — marking needs_input", w.AppName)
-			return &app.AdapterError{Op: "response", App: w.AppName, Err: fmt.Errorf("AI asked a question, needs input"), Retryable: false}
+		if !asksQuestion(conversationText, sess.Prompt) {
+			log.Printf("[worker %s] response detected (no questions)", w.AppName)
+			return nil
 		}
 
-		log.Printf("[worker %s] response detected", w.AppName)
-		return nil
+		log.Printf("[worker %s] AI asked a question, retrying with stronger instructions (attempt %d/%d)", w.AppName, attempt+1, w.MaxQuestionRetries)
 	}
 
-	log.Printf("[worker %s] response wait timeout (%s)", w.AppName, maxWait)
-	return nil
+	return fmt.Errorf("AI keeps asking questions after %d retries, needs input", w.MaxQuestionRetries+1)
 }
 
 func checkResponseViaClipboard(originalPrompt string) (string, bool) {

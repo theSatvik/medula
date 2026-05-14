@@ -11,11 +11,12 @@ import (
 )
 
 type Pool struct {
-	mu                sync.Mutex
-	workers           map[string]*Worker
-	cancels           map[string]context.CancelFunc
-	DefaultCooldown   time.Duration
+	mu                  sync.Mutex
+	workers             map[string]*Worker
+	cancels             map[string]context.CancelFunc
+	DefaultCooldown     time.Duration
 	DefaultResponseWait time.Duration
+	DefaultMaxQRetries  int
 }
 
 func NewPool() *Pool {
@@ -45,6 +46,9 @@ func (p *Pool) Start(appName string) error {
 	}
 	if p.DefaultResponseWait > 0 {
 		w.ResponseWait = p.DefaultResponseWait
+	}
+	if p.DefaultMaxQRetries > 0 {
+		w.MaxQuestionRetries = p.DefaultMaxQRetries
 	}
 
 	p.workers[appName] = w

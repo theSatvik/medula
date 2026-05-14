@@ -62,6 +62,7 @@ var startCmd = &cobra.Command{
 		pool := worker.NewPool()
 		pool.DefaultCooldown = startCooldown
 		pool.DefaultResponseWait = startResponseWait
+		pool.DefaultMaxQRetries = 2
 
 		targets := startWorkerApps
 		if len(targets) == 0 {
