@@ -34,7 +34,7 @@ var RetryDelays = []time.Duration{
 	405 * time.Minute,
 }
 
-var buckets = []string{"sessions", "by_status", "by_app", "meta"}
+var buckets = []string{"sessions", "by_status", "by_app", "meta", "paused_apps"}
 
 type Session struct {
 	QID         string     `json:"qid"`
@@ -145,6 +145,11 @@ func (s *Store) Next(app string) (*Session, error) {
 			}
 
 			if candidate.NextRetryAt != nil && time.Now().Before(*candidate.NextRetryAt) {
+				continue
+			}
+
+			pausedBucket := tx.Bucket([]byte("paused_apps"))
+			if pausedBucket != nil && pausedBucket.Get([]byte(candidate.App)) != nil {
 				continue
 			}
 
@@ -403,6 +408,42 @@ func (s *Store) Recover() (int, error) {
 		return 0, err
 	}
 	return recovered, nil
+}
+
+func (s *Store) Pause(app string) error {
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("paused_apps"))
+		return b.Put([]byte(app), []byte{1})
+	})
+}
+
+func (s *Store) Resume(app string) error {
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("paused_apps"))
+		return b.Delete([]byte(app))
+	})
+}
+
+func (s *Store) IsPaused(app string) (bool, error) {
+	var paused bool
+	err := s.db.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("paused_apps"))
+		paused = b.Get([]byte(app)) != nil
+		return nil
+	})
+	return paused, err
+}
+
+func (s *Store) ListPaused() ([]string, error) {
+	var apps []string
+	err := s.db.View(func(tx *bbolt.Tx) error {
+		c := tx.Bucket([]byte("paused_apps")).Cursor()
+		for k, _ := c.First(); k != nil; k, _ = c.Next() {
+			apps = append(apps, string(k))
+		}
+		return nil
+	})
+	return apps, err
 }
 
 func indexStatus(tx *bbolt.Tx, qid string, status Status) error {

@@ -8,11 +8,12 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/satvikshrivas/medula/pkg/health"
+	"github.com/satvikshrivas/medula/pkg/session"
 )
 
 var statusCmd = &cobra.Command{
 	Use:     "status",
-	Short:   "Show daemon status and system health",
+	Short:   "Show daemon status, workers, and system health",
 	GroupID: "lifecycle",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		running, _ := hasProcess("medula start")
@@ -28,6 +29,20 @@ var statusCmd = &cobra.Command{
 			fmt.Println("  Keeper:  ✓ active")
 		} else {
 			fmt.Println("  Keeper:  ✗ inactive")
+		}
+
+		store, err := session.NewStore(session.DefaultDBPath())
+		if err == nil {
+			total, _ := store.Count()
+			paused, _ := store.ListPaused()
+			store.Close()
+			if total > 0 || len(paused) > 0 {
+				fmt.Println()
+				fmt.Printf("  Queue:   %d session(s)\n", total)
+				if len(paused) > 0 {
+					fmt.Printf("  Paused:  %s\n", strings.Join(paused, ", "))
+				}
+			}
 		}
 
 		fmt.Println("\n── System Health ──")

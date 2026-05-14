@@ -94,6 +94,12 @@ func (w *Worker) Start(ctx context.Context) {
 		default:
 		}
 
+		paused, _ := w.Store.IsPaused(w.AppName)
+		if paused {
+			emptyCount = backoffSleep(emptyCount, w.PollInterval)
+			continue
+		}
+
 		sess, err := w.Store.Next(w.AppName)
 		if err != nil {
 			log.Printf("[worker %s] store.Next: %v", w.AppName, err)

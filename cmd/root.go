@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/satvikshrivas/medula/pkg/session"
@@ -43,6 +44,8 @@ var rootCmd = &cobra.Command{
 		}
 		total := len(all)
 
+		paused, _ := store.ListPaused()
+
 		fmt.Printf("  Medula Queue  (%d total)\n", total)
 		fmt.Printf("  ───────────────────────────\n")
 		if total > 0 {
@@ -66,6 +69,10 @@ var rootCmd = &cobra.Command{
 				fmt.Print(p)
 			}
 			fmt.Println()
+
+			if len(paused) > 0 {
+				fmt.Printf("  ⏸ Paused: %s\n", strings.Join(paused, ", "))
+			}
 
 			next, _ := store.List("", session.StatusPending)
 			if len(next) > 0 {

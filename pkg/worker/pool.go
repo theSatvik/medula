@@ -12,10 +12,11 @@ import (
 )
 
 type Pool struct {
-	mu      sync.Mutex
-	workers map[string]*Worker
-	cancels map[string]context.CancelFunc
-	store   *session.Store
+	mu              sync.Mutex
+	workers         map[string]*Worker
+	cancels         map[string]context.CancelFunc
+	store           *session.Store
+	DefaultCooldown time.Duration
 }
 
 func NewPool(store *session.Store) *Pool {
@@ -41,6 +42,9 @@ func (p *Pool) Start(appName string) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	w := New(appName, adapter, p.store)
+	if p.DefaultCooldown > 0 {
+		w.Cooldown = p.DefaultCooldown
+	}
 
 	p.workers[appName] = w
 	p.cancels[appName] = cancel

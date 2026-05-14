@@ -139,6 +139,48 @@ var queueNextCmd = &cobra.Command{
 	},
 }
 
+var queuePauseCmd = &cobra.Command{
+	Use:   "pause --app <name>",
+	Short: "Pause queue processing for a specific app",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		app, _ := cmd.Flags().GetString("app")
+		if app == "" {
+			return fmt.Errorf("--app is required")
+		}
+		store, err := session.NewStore(session.DefaultDBPath())
+		if err != nil {
+			return fmt.Errorf("open store: %w", err)
+		}
+		defer store.Close()
+		if err := store.Pause(app); err != nil {
+			return fmt.Errorf("pause: %w", err)
+		}
+		fmt.Printf("  ⏸ %s paused\n", app)
+		return nil
+	},
+}
+
+var queueResumeCmd = &cobra.Command{
+	Use:   "resume --app <name>",
+	Short: "Resume queue processing for a paused app",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		app, _ := cmd.Flags().GetString("app")
+		if app == "" {
+			return fmt.Errorf("--app is required")
+		}
+		store, err := session.NewStore(session.DefaultDBPath())
+		if err != nil {
+			return fmt.Errorf("open store: %w", err)
+		}
+		defer store.Close()
+		if err := store.Resume(app); err != nil {
+			return fmt.Errorf("resume: %w", err)
+		}
+		fmt.Printf("  ▶ %s resumed\n", app)
+		return nil
+	},
+}
+
 var queueListCmd = &cobra.Command{
 	Use:     "list",
 	Aliases: []string{"ls"},
@@ -176,6 +218,8 @@ func init() {
 	queueAddCmd.Flags().StringP("app", "a", "", "App tag")
 	queueDoneCmd.Flags().StringP("result", "r", "", "Completion result")
 	queueFailCmd.Flags().StringP("error", "e", "", "Error message")
+	queuePauseCmd.Flags().StringP("app", "a", "", "App name (required)")
+	queueResumeCmd.Flags().StringP("app", "a", "", "App name (required)")
 	queueNextCmd.Flags().StringP("app", "a", "", "Filter by app")
 	queueListCmd.Flags().StringP("app", "a", "", "Filter by app")
 	queueListCmd.Flags().StringP("status", "s", "", "Filter by status")
@@ -184,6 +228,8 @@ func init() {
 	queueCmd.AddCommand(queueDoneCmd)
 	queueCmd.AddCommand(queueFailCmd)
 	queueCmd.AddCommand(queueRetryCmd)
+	queueCmd.AddCommand(queuePauseCmd)
+	queueCmd.AddCommand(queueResumeCmd)
 	queueCmd.AddCommand(queueNextCmd)
 	queueCmd.AddCommand(queueListCmd)
 
