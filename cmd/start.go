@@ -13,6 +13,7 @@ import (
 	"github.com/satvikshrivas/medula/pkg/app"
 	"github.com/satvikshrivas/medula/pkg/health"
 	"github.com/satvikshrivas/medula/pkg/keeper"
+	"github.com/satvikshrivas/medula/pkg/proxy"
 	"github.com/satvikshrivas/medula/pkg/session"
 	"github.com/satvikshrivas/medula/pkg/worker"
 )
@@ -31,6 +32,7 @@ var (
 	startCooldown      time.Duration
 	startResponseWait  time.Duration
 	startPromptPrefix  string
+	startProxyPort     int
 )
 
 var startCmd = &cobra.Command{
@@ -59,6 +61,20 @@ var startCmd = &cobra.Command{
 			return fmt.Errorf("start keeper: %w", err)
 		}
 		fmt.Println("  • Keeper active (system will stay awake)")
+
+		var proxyServer *proxy.Proxy
+		if startProxyPort > 0 {
+			rlStore := proxy.NewStore()
+			var err error
+			proxyServer, err = proxy.NewProxy(rlStore, startProxyPort)
+			if err != nil {
+				fmt.Printf("  ⚠ proxy: %v\n", err)
+			} else {
+				go proxyServer.Start()
+				fmt.Printf("  • Proxy on 127.0.0.1:%d\n", startProxyPort)
+				fmt.Printf("  • Set HTTPS_PROXY=http://127.0.0.1:%d in your AI apps\n", startProxyPort)
+			}
+		}
 
 		pool := worker.NewPool()
 		pool.DefaultCooldown = startCooldown
@@ -97,6 +113,9 @@ var startCmd = &cobra.Command{
 				}
 				fmt.Println("\n  Shutting down...")
 				log.Println("daemon shutting down")
+				if proxyServer != nil {
+					proxyServer.Stop()
+				}
 				pool.StopAll()
 				kpr.Stop()
 				fmt.Println("✓ Medula stopped")
@@ -138,6 +157,8 @@ func init() {
 	startCmd.Flags().StringVarP(&startPromptPrefix, "prompt-prefix", "P",
 		"IMPORTANT: Make all decisions yourself. Do NOT ask clarifying questions. Choose reasonable defaults and proceed.\n\n",
 		"Prefix to prepend to every prompt (set to '' to disable)")
+	startCmd.Flags().IntVarP(&startProxyPort, "proxy", "", 0,
+		"Start MITM proxy on port to intercept rate-limit headers from AI APIs")
 	rootCmd.AddCommand(startCmd)
 }
 

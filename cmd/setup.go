@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/satvikshrivas/medula/pkg/proxy"
 	"github.com/satvikshrivas/medula/pkg/session"
 )
 
@@ -37,8 +38,22 @@ var setupCmd = &cobra.Command{
 	fmt.Println("\n── Step 3: Permissions ──")
 		checkPermissions()
 
-		fmt.Println("\n── Step 4: Verify ──")
-		runDiagnostics()
+	fmt.Println("\n── Step 4: Proxy (optional) ──")
+	if ask("  Set up MITM proxy for rate-limit detection? (requires trusting a CA cert)") {
+		caPath := proxy.CACertPath()
+		if _, err := os.Stat(caPath); err != nil {
+			proxy.NewProxy(nil, 0)
+			proxy.NewStore()
+		}
+		fmt.Printf("  CA cert: %s\n", proxy.CACertPath())
+		fmt.Println("  To trust it:")
+		fmt.Println("    sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain " + proxy.CACertPath())
+		fmt.Println("  Then run: medula start --proxy 8443")
+		fmt.Println("  And set HTTPS_PROXY=http://127.0.0.1:8443 for your AI apps")
+	}
+
+	fmt.Println("\n── Step 5: Verify ──")
+	runDiagnostics()
 
 	fmt.Println("\n✓ Setup done. Select any text on your screen and press Cmd+Option+M.")
 	fmt.Println("  Then run: medula queue list")
