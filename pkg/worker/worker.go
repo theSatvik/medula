@@ -215,6 +215,8 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 
 		log.Printf("[worker %s] attempt %d, waiting for response (max %s)", w.AppName, attempt+1, maxWait)
 		deadline := time.Now().Add(maxWait)
+		var prevContent string
+		var stableCount int
 		detected := false
 		var conversationText string
 
@@ -227,6 +229,7 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 
 			content, ok, rateLimited, rlMsg := checkResponseViaClipboard(sess.Prompt, w.Adapter.BundleID())
 			if !ok {
+				prevContent = ""
 				continue
 			}
 			if rateLimited {
@@ -239,9 +242,19 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 				}()
 				return fmt.Errorf("rate limited: %s", rlMsg)
 			}
-			detected = true
-			conversationText = content
-			break
+
+			if content == prevContent {
+				stableCount++
+				if stableCount >= 2 {
+					log.Printf("[worker %s] response stable, detected", w.AppName)
+					conversationText = content
+					detected = true
+					break
+				}
+			} else {
+				stableCount = 0
+				prevContent = content
+			}
 		}
 
 		if !detected {
