@@ -191,203 +191,58 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 		}
 	}
 
-	for attempt := 0; attempt <= w.MaxQuestionRetries; attempt++ {
-		fullPrompt := sess.Prompt
-		if w.PromptPrefix != "" {
-			if attempt == 0 {
-				fullPrompt = w.PromptPrefix + sess.Prompt
-			} else {
-				warning := fmt.Sprintf("You asked a question instead of deciding. I need you to make the decision yourself. You have %d more attempts.\n\n", w.MaxQuestionRetries-attempt)
-				fullPrompt = warning + sess.Prompt
-			}
-		}
-
-		w.setState(StateInjecting)
-		if err := w.Adapter.Inject(ctx, fullPrompt); err != nil {
-			return fmt.Errorf("inject: %w", err)
-		}
-
-		maxWait := w.ResponseWait
-		if maxWait < 10*time.Second {
-			maxWait = 10 * time.Second
-		}
-
-		log.Printf("[worker %s] attempt %d, waiting %s", w.AppName, attempt+1, maxWait)
-
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(maxWait):
-		}
-
-		clip, _ := exec.Command("pbpaste").Output()
-		beforeClip := strings.TrimSpace(string(clip))
-
-		exec.Command("osascript", "-e", fmt.Sprintf(`
-tell application id "%s"
-	activate
-	delay 0.3
-end tell
-tell application "System Events"
-	keystroke "a" using command down
-	delay 0.15
-	keystroke "c" using command down
-	delay 0.15
-end tell
-`, w.Adapter.BundleID())).Run()
-
-		after, _ := exec.Command("pbpaste").Output()
-		conversationText := strings.TrimSpace(string(after))
-
-		restore := exec.Command("pbcopy")
-		restore.Stdin = strings.NewReader(beforeClip)
-		restore.Run()
-
-		newContent := strings.TrimSpace(strings.TrimPrefix(conversationText, beforeClip))
-		lower := strings.ToLower(newContent)
-		rlKeywords := []string{"rate limit", "rate_limited", "too many", "429", "slow down", "try again", "please wait"}
-		isRL := false
-		for _, kw := range rlKeywords {
-			if strings.Contains(lower, kw) {
-				isRL = true
-				break
-			}
-		}
-
-		if isRL {
-			rlMsg := newContent
-			if len(rlMsg) > 200 {
-				rlMsg = rlMsg[:200]
-			}
-			log.Printf("[worker %s] rate limited: %s", w.AppName, rlMsg)
-			func() {
-				if s, e := w.openStore(); e == nil {
-					defer s.Close()
-					s.RateLimit(sess.QID, rlMsg)
-				}
-			}()
-			return fmt.Errorf("rate limited: %s", rlMsg)
-		}
-
-		if conversationText == "" || len(conversationText) <= len(beforeClip)+20 {
-			log.Printf("[worker %s] no response detected", w.AppName)
-			return &app.AdapterError{Op: "response", App: w.AppName, Err: fmt.Errorf("no response"), Retryable: true}
-		}
-
-		if w.PromptPrefix == "" || attempt >= w.MaxQuestionRetries {
-			log.Printf("[worker %s] response detected", w.AppName)
-			return nil
-		}
-
-		if !asksQuestion(conversationText, sess.Prompt) {
-			log.Printf("[worker %s] response detected (no questions)", w.AppName)
-			return nil
-		}
-
-		log.Printf("[worker %s] AI asked a question, retrying (attempt %d/%d)", w.AppName, attempt+1, w.MaxQuestionRetries)
+	fullPrompt := sess.Prompt
+	if w.PromptPrefix != "" {
+		fullPrompt = w.PromptPrefix + sess.Prompt
 	}
 
-	return fmt.Errorf("AI keeps asking questions after %d retries, needs input", w.MaxQuestionRetries+1)
-}
+	w.setState(StateInjecting)
+	if err := w.Adapter.Inject(ctx, fullPrompt); err != nil {
+		return fmt.Errorf("inject: %w", err)
+	}
 
-func checkResponseViaClipboard(originalPrompt, bundleID string) (string, bool, bool, string) {
+	maxWait := w.ResponseWait
+	if maxWait < 10*time.Second {
+		maxWait = 10 * time.Second
+	}
+
+	log.Printf("[worker %s] waiting %s for response", w.AppName, maxWait)
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-time.After(maxWait):
+	}
+
 	clip, _ := exec.Command("pbpaste").Output()
-	before := strings.TrimSpace(string(clip))
+	beforeClip := strings.TrimSpace(string(clip))
 
-	activateScript := ""
-	if bundleID != "" {
-		activateScript = fmt.Sprintf(`
-tell application id "%s"
-	activate
-end tell
-delay 0.3
-`, bundleID)
-	}
-	fullScript := activateScript + `
+	exec.Command("osascript", "-e", `
 tell application "System Events"
 	keystroke "a" using command down
 	delay 0.15
 	keystroke "c" using command down
 	delay 0.15
 end tell
-`
-	exec.Command("osascript", "-e", fullScript).Run()
+`).Run()
 
 	after, _ := exec.Command("pbpaste").Output()
-	afterStr := strings.TrimSpace(string(after))
+	afterClip := strings.TrimSpace(string(after))
 
-	cmd := exec.Command("pbcopy")
-	cmd.Stdin = strings.NewReader(before)
-	cmd.Run()
+	restore := exec.Command("pbcopy")
+	restore.Stdin = strings.NewReader(beforeClip)
+	restore.Run()
 
-	if len(afterStr) <= len(originalPrompt)+50 {
-		return "", false, false, ""
+	if afterClip == "" || len(afterClip) <= len(beforeClip)+10 {
+		log.Printf("[worker %s] no response — backoff", w.AppName)
+		return &app.AdapterError{Op: "response", App: w.AppName,
+			Err: fmt.Errorf("no response"), Retryable: true}
 	}
 
-	newContent := strings.TrimSpace(strings.TrimPrefix(afterStr, originalPrompt))
-	lower := strings.ToLower(newContent)
-
-	rateLimitKeywords := []string{
-		"rate limit", "rate_limit", "rate-limited", "rate_limited",
-		"too many requests", "too many", "429",
-		"slow down", "try again", "please wait",
-	}
-	for _, kw := range rateLimitKeywords {
-		if strings.Contains(lower, kw) {
-			msg := newContent
-			if len(msg) > 200 {
-				msg = msg[:200]
-			}
-			return "", true, true, msg
-		}
-	}
-
-	return afterStr, true, false, ""
+	log.Printf("[worker %s] response detected", w.AppName)
+	return nil
 }
 
-func asksQuestion(content, originalPrompt string) bool {
-	response := strings.TrimSpace(strings.TrimPrefix(content, originalPrompt))
-	if response == "" {
-		return false
-	}
-	response = strings.TrimSpace(response)
-
-	lastLine := response
-	lines := strings.Split(response, "\n")
-	if len(lines) > 1 {
-		lastLine = strings.TrimSpace(lines[len(lines)-1])
-	}
-
-	if strings.HasSuffix(lastLine, "?") {
-		return true
-	}
-
-	questionStarters := []string{"which", "what", "how", "could you", "can you", "would you", "do you", "please specify", "please choose", "please select", "pick one", "choose one", "select one"}
-	lower := strings.ToLower(lastLine)
-	for _, qs := range questionStarters {
-		if strings.HasPrefix(lower, qs) {
-			return true
-		}
-		if strings.Contains(lower, qs) && strings.HasSuffix(lastLine, "?") {
-			return true
-		}
-	}
-
-	qs := strings.Count(response, "?")
-	if qs >= 2 {
-		return true
-	}
-
-	return false
-}
-
-func (w *Worker) setState(s State) {
-	w.state = s
-	select {
-	case w.stateCh <- s:
-	default:
-	}
-}
 
 func backoffSleep(emptyCount int, base time.Duration) int {
 	n := emptyCount + 1
@@ -400,6 +255,14 @@ func backoffSleep(emptyCount int, base time.Duration) int {
 
 func isRetryable(err error) bool {
 	return app.IsRetryable(err)
+}
+
+func (w *Worker) setState(s State) {
+	w.state = s
+	select {
+	case w.stateCh <- s:
+	default:
+	}
 }
 
 func (w *Worker) autoRetryFailed(s *session.Store) {
@@ -420,3 +283,4 @@ func (w *Worker) autoRetryFailed(s *session.Store) {
 		}
 	}
 }
+
