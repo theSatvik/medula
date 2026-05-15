@@ -207,102 +207,71 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 			return fmt.Errorf("inject: %w", err)
 		}
 
-		pollInterval := 5 * time.Second
 		maxWait := w.ResponseWait
 		if maxWait < 10*time.Second {
 			maxWait = 10 * time.Second
 		}
 
-		log.Printf("[worker %s] attempt %d, waiting for response (max %s)", w.AppName, attempt+1, maxWait)
-		deadline := time.Now().Add(maxWait)
-		minDeadline := time.Now().Add(15 * time.Second)
-		var prevContent string
-		var stableCount int
-		detected := false
-		var conversationText string
+		log.Printf("[worker %s] attempt %d, waiting %s", w.AppName, attempt+1, maxWait)
 
-		for time.Now().Before(deadline) {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(pollInterval):
-			}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(maxWait):
+		}
 
-			rawClip, _ := exec.Command("pbpaste").Output()
-			currentRaw := strings.TrimSpace(string(rawClip))
+		clip, _ := exec.Command("pbpaste").Output()
+		beforeClip := strings.TrimSpace(string(clip))
 
-			exec.Command("osascript", "-e", `
+		exec.Command("osascript", "-e", fmt.Sprintf(`
+tell application id "%s"
+	activate
+	delay 0.3
+end tell
 tell application "System Events"
 	keystroke "a" using command down
 	delay 0.15
 	keystroke "c" using command down
 	delay 0.15
 end tell
-`).Run()
+`, w.Adapter.BundleID())).Run()
 
-			after, _ := exec.Command("pbpaste").Output()
-			content := strings.TrimSpace(string(after))
+		after, _ := exec.Command("pbpaste").Output()
+		conversationText := strings.TrimSpace(string(after))
 
-			exec.Command("pbcopy").Run()
-			cmd := exec.Command("pbcopy")
-			cmd.Stdin = strings.NewReader(currentRaw)
-			cmd.Run()
+		restore := exec.Command("pbcopy")
+		restore.Stdin = strings.NewReader(beforeClip)
+		restore.Run()
 
-			if len(content) <= len(sess.Prompt)+50 {
-				prevContent = ""
-				continue
-			}
-
-			diff := ""
-			if prevContent != "" && len(content) > len(prevContent) {
-				diff = strings.TrimSpace(content[len(prevContent):])
-			}
-			diffLower := strings.ToLower(diff)
-
-			rlKeywords := []string{"rate limit", "rate_limited", "too many", "429", "slow down", "try again", "please wait"}
-			isRateLimited := false
-			var rlMsg string
-			for _, kw := range rlKeywords {
-				if strings.Contains(diffLower, kw) {
-					isRateLimited = true
-					if len(diff) > 200 {
-						rlMsg = diff[:200]
-					} else {
-						rlMsg = diff
-					}
-					break
-				}
-			}
-
-			if isRateLimited {
-				log.Printf("[worker %s] rate limited: %s", w.AppName, rlMsg)
-				func() {
-					if s, e := w.openStore(); e == nil {
-						defer s.Close()
-						s.RateLimit(sess.QID, rlMsg)
-					}
-				}()
-				return fmt.Errorf("rate limited: %s", rlMsg)
-			}
-
-			if content == prevContent {
-				stableCount++
-				if stableCount >= 2 && time.Now().After(minDeadline) {
-					log.Printf("[worker %s] response stable, detected", w.AppName)
-					conversationText = content
-					detected = true
-					break
-				}
-			} else {
-				stableCount = 0
-				prevContent = content
+		newContent := strings.TrimSpace(strings.TrimPrefix(conversationText, beforeClip))
+		lower := strings.ToLower(newContent)
+		rlKeywords := []string{"rate limit", "rate_limited", "too many", "429", "slow down", "try again", "please wait"}
+		isRL := false
+		for _, kw := range rlKeywords {
+			if strings.Contains(lower, kw) {
+				isRL = true
+				break
 			}
 		}
 
-		if !detected {
-			log.Printf("[worker %s] no response detected — likely rate limited", w.AppName)
-			return &app.AdapterError{Op: "response", App: w.AppName,
-				Err: fmt.Errorf("no response (rate limited or app busy)"), Retryable: true}
+		if isRL {
+			rlMsg := newContent
+			if len(rlMsg) > 200 {
+				rlMsg = rlMsg[:200]
+			}
+			log.Printf("[worker %s] rate limited: %s", w.AppName, rlMsg)
+			func() {
+				if s, e := w.openStore(); e == nil {
+					defer s.Close()
+					s.RateLimit(sess.QID, rlMsg)
+				}
+			}()
+			return fmt.Errorf("rate limited: %s", rlMsg)
+		}
+
+		if conversationText == "" || len(conversationText) <= len(beforeClip)+20 {
+			log.Printf("[worker %s] no response detected", w.AppName)
+			return &app.AdapterError{Op: "response", App: w.AppName, Err: fmt.Errorf("no response"), Retryable: true}
 		}
 
 		if w.PromptPrefix == "" || attempt >= w.MaxQuestionRetries {
@@ -315,7 +284,7 @@ end tell
 			return nil
 		}
 
-		log.Printf("[worker %s] AI asked a question, retrying with stronger instructions (attempt %d/%d)", w.AppName, attempt+1, w.MaxQuestionRetries)
+		log.Printf("[worker %s] AI asked a question, retrying (attempt %d/%d)", w.AppName, attempt+1, w.MaxQuestionRetries)
 	}
 
 	return fmt.Errorf("AI keeps asking questions after %d retries, needs input", w.MaxQuestionRetries+1)
