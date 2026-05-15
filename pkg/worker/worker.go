@@ -215,6 +215,7 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 
 		log.Printf("[worker %s] attempt %d, waiting for response (max %s)", w.AppName, attempt+1, maxWait)
 		deadline := time.Now().Add(maxWait)
+		minDeadline := time.Now().Add(15 * time.Second)
 		var prevContent string
 		var stableCount int
 		detected := false
@@ -227,12 +228,53 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 			case <-time.After(pollInterval):
 			}
 
-			content, ok, rateLimited, rlMsg := checkResponseViaClipboard(sess.Prompt, w.Adapter.BundleID())
-			if !ok {
+			rawClip, _ := exec.Command("pbpaste").Output()
+			currentRaw := strings.TrimSpace(string(rawClip))
+
+			exec.Command("osascript", "-e", `
+tell application "System Events"
+	keystroke "a" using command down
+	delay 0.15
+	keystroke "c" using command down
+	delay 0.15
+end tell
+`).Run()
+
+			after, _ := exec.Command("pbpaste").Output()
+			content := strings.TrimSpace(string(after))
+
+			exec.Command("pbcopy").Run()
+			cmd := exec.Command("pbcopy")
+			cmd.Stdin = strings.NewReader(currentRaw)
+			cmd.Run()
+
+			if len(content) <= len(sess.Prompt)+50 {
 				prevContent = ""
 				continue
 			}
-			if rateLimited {
+
+			diff := ""
+			if prevContent != "" && len(content) > len(prevContent) {
+				diff = strings.TrimSpace(content[len(prevContent):])
+			}
+			diffLower := strings.ToLower(diff)
+
+			rlKeywords := []string{"rate limit", "rate_limited", "too many", "429", "slow down", "try again", "please wait"}
+			isRateLimited := false
+			var rlMsg string
+			for _, kw := range rlKeywords {
+				if strings.Contains(diffLower, kw) {
+					isRateLimited = true
+					if len(diff) > 200 {
+						rlMsg = diff[:200]
+					} else {
+						rlMsg = diff
+					}
+					break
+				}
+			}
+
+			if isRateLimited {
 				log.Printf("[worker %s] rate limited: %s", w.AppName, rlMsg)
 				func() {
 					if s, e := w.openStore(); e == nil {
@@ -245,7 +287,7 @@ func (w *Worker) execute(ctx context.Context, sess *session.Session) error {
 
 			if content == prevContent {
 				stableCount++
-				if stableCount >= 2 {
+				if stableCount >= 2 && time.Now().After(minDeadline) {
 					log.Printf("[worker %s] response stable, detected", w.AppName)
 					conversationText = content
 					detected = true
