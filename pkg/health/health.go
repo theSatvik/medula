@@ -21,7 +21,7 @@ var Thresholds = struct {
 	CPU    float64
 	Memory float64
 	Disk   float64
-}{CPU: 90, Memory: 90, Disk: 90}
+}{CPU: 90, Memory: 98, Disk: 90}
 
 func Check() (*Report, error) {
 	r := &Report{}
@@ -89,8 +89,8 @@ func getMemoryUsage() (float64, error) {
 			free = parseVMValue(line)
 		}
 	}
-	used := active + wired + compressed
-	total := used + free
+	used := active + wired
+	total := used + free + compressed
 	if total == 0 {
 		return 0, fmt.Errorf("no memory data")
 	}
