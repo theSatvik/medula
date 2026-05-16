@@ -16,7 +16,10 @@ var statusCmd = &cobra.Command{
 	Short:   "Show daemon status, workers, and system health",
 	GroupID: "lifecycle",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		running, _ := hasProcess("medula start")
+		running, _ := hasProcess("medula daemon")
+		if !running {
+			running, _ = hasProcess("medula start")
+		}
 		caffeinate, _ := hasProcess("caffeinate")
 
 		fmt.Println("── Medula Status ──")
