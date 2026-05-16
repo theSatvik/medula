@@ -125,6 +125,11 @@ func CACertPath() string {
 	return caCertPath()
 }
 
+func EnsureCA() error {
+	_, err := loadOrCreateCA()
+	return err
+}
+
 // CACertHash returns a short hash of the CA cert for display.
 func CACertHash() string {
 	data, err := os.ReadFile(caCertPath())
