@@ -10,11 +10,11 @@ Medula is a tool **for AI assistants**, not an AI client. It never calls a model
 
 ```
 User types prompt → hits hotkey
-  → Assistant runs: medula session create "prompt" --app codex
+  → Assistant runs: medula session create "prompt" 
   → Medula stores in Bolt DB, returns QID
 
 Assistant is free → pulls next task
-  → runs: medula session next --app codex
+  → runs: medula session next 
   → gets: QID + prompt
 
 Assistant does AI work → reports back
@@ -64,7 +64,7 @@ When `session retry <qid>` is called, Medula waits before offering the session a
 | 4       | 135 min| 200 min    |
 | 5       | 405 min| ~10 hrs    |
 
-`session next --app codex` skips sessions still in backoff.
+`session next ` skips sessions still in backoff.
 
 ## Commands
 
@@ -156,10 +156,10 @@ Bolt DB at `~/.config/medula/medula.db`. Tasks survive process kills and system 
 
 ### P0 — Sessions
 - [ ] `medula session create "prompt"` returns a 6-char QID
-- [ ] `medula session create "prompt" --app codex` tags with app
+- [ ] `medula session create "prompt" ` tags with app
 - [ ] `medula session create` without --app uses config's default app
 - [ ] `medula session next` claims the oldest pending session
-- [ ] `medula session next --app codex` filters by app
+- [ ] `medula session next ` filters by app
 - [ ] `medula session next` skips sessions in backoff
 - [ ] `medula session complete <qid> --result "..."` marks completed
 - [ ] `medula session fail <qid> --error "..."` marks failed
