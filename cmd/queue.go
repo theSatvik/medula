@@ -210,7 +210,14 @@ var queueListCmd = &cobra.Command{
 			if appName == "" {
 				appName = "?"
 			}
-			fmt.Printf("  %s  %s  %-6s  %-10s  %s\n", icon, s.QID, label, appName, prompt)
+			extra := ""
+			if s.NextRetryAt != nil && (s.Status == session.StatusRateLimited || (s.NextRetryAt != nil && s.Status == session.StatusPending)) {
+				remaining := time.Until(*s.NextRetryAt).Round(time.Second)
+				if remaining > 0 {
+					extra = fmt.Sprintf(" ⏳%s", remaining)
+				}
+			}
+			fmt.Printf("  %s  %s  %-6s%-12s  %-10s  %s\n", icon, s.QID, label, extra, appName, prompt)
 		}
 		return nil
 	},
@@ -230,27 +237,34 @@ var queueShowCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("get: %w", err)
 		}
-		fmt.Printf("QID:      %s\n", sess.QID)
-		fmt.Printf("Status:   %s\n", sess.Status)
+		icon := statusIcon(sess)
+		label := statusLabel(sess)
+		fmt.Printf("  %s  %s %s\n", icon, sess.QID, label)
+		fmt.Printf("  ─────────────────────────────────────────\n")
+		fmt.Printf("  App:      %s\n", sess.App)
 		if sess.RetryCount > 0 {
-			fmt.Printf("Retries:  %d\n", sess.RetryCount)
+			fmt.Printf("  Retries:  %d\n", sess.RetryCount)
 		}
 		if sess.NextRetryAt != nil {
 			remaining := time.Until(*sess.NextRetryAt).Round(time.Second)
-			fmt.Printf("Retry at: %s (%s)\n", sess.NextRetryAt.Format("2006-01-02 15:04:05"), remaining)
+			fmt.Printf("  Retry:    %s (%s)\n", sess.NextRetryAt.Format("15:04:05"), remaining)
+			if remaining <= 0 {
+				fmt.Printf("  ⏳ Should be retrying now\n")
+			}
 		}
-		fmt.Printf("Created:  %s\n", sess.CreatedAt.Format("2006-01-02 15:04:05"))
+		fmt.Printf("  Created:  %s\n", sess.CreatedAt.Format("2006-01-02 15:04:05"))
 		if sess.ClaimedAt != nil {
-			fmt.Printf("Claimed:  %s\n", sess.ClaimedAt.Format("2006-01-02 15:04:05"))
+			fmt.Printf("  Claimed:  %s\n", sess.ClaimedAt.Format("15:04:05"))
 		}
 		if sess.CompletedAt != nil {
-			fmt.Printf("Done:     %s\n", sess.CompletedAt.Format("2006-01-02 15:04:05"))
+			fmt.Printf("  Done:     %s\n", sess.CompletedAt.Format("15:04:05"))
 		}
 		if sess.Error != "" {
-			fmt.Printf("Error:    %s\n", sess.Error)
+			fmt.Printf("  Error:    %s\n", sess.Error)
 		}
-		fmt.Println("\nPrompt:")
-		fmt.Println(sess.Prompt)
+		fmt.Println()
+		fmt.Println("  Prompt:")
+		fmt.Println("  " + sess.Prompt)
 		if sess.Result != "" {
 			fmt.Println("\nResult:")
 			fmt.Println(sess.Result)
