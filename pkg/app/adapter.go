@@ -58,9 +58,9 @@ type Adapter interface {
 }
 
 type AdapterError struct {
-	Op       string
-	App      string
-	Err      error
+	Op        string
+	App       string
+	Err       error
 	Retryable bool
 }
 

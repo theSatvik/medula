@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/satvikshrivas/medula/pkg/mac"
+	"github.com/theSatvik/medula/pkg/mac"
 )
 
 type ClaudexDesktop struct{}
 
-func (c *ClaudexDesktop) Name() string    { return "claudex" }
+func (c *ClaudexDesktop) Name() string     { return "claudex" }
 func (c *ClaudexDesktop) BundleID() string { return "com.claudex.desktop" }
 
 func (c *ClaudexDesktop) Detect(ctx context.Context) (AppStatus, error) {
@@ -47,7 +47,7 @@ func (c *ClaudexDesktop) Inject(ctx context.Context, prompt string) error {
 	if err != nil {
 		return transientErr("inject", c.Name(), fmt.Errorf("save clipboard: %w", err))
 	}
-	defer mac.RestoreWithTimeout(clip, 2*time.Second)
+	defer mac.RestoreWithTimeoutIfCurrent(clip, prompt, 2*time.Second)
 
 	if err := mac.WriteClipboard(prompt); err != nil {
 		return transientErr("inject", c.Name(), fmt.Errorf("write clipboard: %w", err))

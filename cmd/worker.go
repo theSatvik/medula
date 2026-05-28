@@ -8,14 +8,15 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/app"
-	"github.com/satvikshrivas/medula/pkg/worker"
+	"github.com/theSatvik/medula/pkg/app"
+	"github.com/theSatvik/medula/pkg/worker"
 )
 
 var workerCmd = &cobra.Command{
 	Use:     "worker",
 	Short:   "Manage desktop app workers",
-	GroupID: "sessions",
+	GroupID: "admin",
+	Hidden:  true,
 }
 
 var workerStartCmd = &cobra.Command{
@@ -59,6 +60,9 @@ var workerStatusCmd = &cobra.Command{
 	Short: "Show worker status",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		appName, _ := cmd.Flags().GetString("app")
+		if appName == "" {
+			return workerListCmd.RunE(cmd, args)
+		}
 		adapter := app.Get(appName)
 		if adapter == nil {
 			return fmt.Errorf("unknown app: %s", appName)

@@ -2,17 +2,19 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 var doctorCmd = &cobra.Command{
-	Use:   "doctor",
-	Short: "Run diagnostics to check if Medula is working",
-	GroupID: "lifecycle",
+	Use:     "doctor",
+	Short:   "Run diagnostics to check if Medula is working",
+	GroupID: "admin",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ok := true
 
@@ -36,8 +38,8 @@ var doctorCmd = &cobra.Command{
 			ok = false
 		}
 
-		home, _ := exec.Command("echo", "$HOME").Output()
-		svcPath := strings.TrimSpace(string(home)) + "/Library/Services/Medula Capture.workflow"
+		home, _ := os.UserHomeDir()
+		svcPath := filepath.Join(home, "Library", "Services", "Medula Capture.workflow")
 		if _, err := exec.Command("test", "-d", svcPath).CombinedOutput(); err == nil {
 			fmt.Println("✓  Service: installed")
 		} else {
@@ -53,9 +55,9 @@ var doctorCmd = &cobra.Command{
 			ok = false
 		}
 
-		accOut, _ := exec.Command("osascript", "-e",
+		accOut, accErr := exec.Command("osascript", "-e",
 			`tell application "System Events" to get name of first process whose frontmost is true`).Output()
-		if err == nil || len(accOut) > 0 {
+		if accErr == nil && len(accOut) > 0 {
 			fmt.Printf("✓  Accessibility: granted (frontmost: %s)", strings.TrimSpace(string(accOut)))
 		} else {
 			fmt.Println("✗  Accessibility: denied (System Settings → Privacy)")

@@ -4,13 +4,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/proxy"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/worker"
 )
 
 var startFlags struct {
@@ -20,42 +19,40 @@ var startFlags struct {
 	promptPrefix string
 	proxyPort    int
 	foreground   bool
+	watch        bool
 }
 
 var startCmd = &cobra.Command{
-	Use:   "start",
-	Short: "Start Medula (auto-setup, daemon in background, show queue)",
-	GroupID: "lifecycle",
+	Use:     "start",
+	Short:   "Start Medula in the background",
+	GroupID: "main",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		home, _ := os.UserHomeDir()
-		cfgDir := filepath.Join(home, ".config", "medula")
-		isFirstRun := false
-		if _, err := os.Stat(filepath.Join(home, ".skhdrc")); os.IsNotExist(err) {
-			isFirstRun = true
-		}
-		if _, err := os.Stat(cfgDir); os.IsNotExist(err) {
-			isFirstRun = true
-		}
-
-		if isFirstRun {
-			fmt.Println("  First run — setting up Medula...")
-			autoSetup()
-		}
-
 		pidPath := session.DefaultPIDPath()
-		if data, _ := os.ReadFile(pidPath); len(data) > 0 {
-			var pid int
-			fmt.Sscanf(string(data), "%d", &pid)
-			if proc, err := os.FindProcess(pid); err == nil && proc != nil {
-				if err := proc.Signal(os.Signal(nil)); err == nil {
-					fmt.Println("  Medula is already running.")
-					showQueueDashboard()
-					return nil
+		if pid, ok, err := readPID(pidPath); err != nil {
+			return err
+		} else if ok {
+			if processRunning(pid) {
+				if err := ensureSetupBeforeStart(); err != nil {
+					return err
 				}
+				fmt.Println("  Medula is already running.")
+				if startFlags.watch {
+					return runLiveDashboard(time.Second)
+				}
+				showQueueDashboard()
+				return nil
 			}
+			os.Remove(pidPath)
+		}
+
+		if err := ensureSetupBeforeStart(); err != nil {
+			return err
 		}
 
 		if startFlags.foreground {
+			if startFlags.watch {
+				return fmt.Errorf("--watch cannot be used with --foreground")
+			}
 			return daemonRun(cmd, args)
 		}
 
@@ -70,9 +67,7 @@ var startCmd = &cobra.Command{
 		}
 		daemonArgs = append(daemonArgs, "--cooldown", startFlags.cooldown.String())
 		daemonArgs = append(daemonArgs, "--response-time", startFlags.responseWait.String())
-		if startFlags.promptPrefix != "" {
-			daemonArgs = append(daemonArgs, "--prompt-prefix", startFlags.promptPrefix)
-		}
+		daemonArgs = append(daemonArgs, "--prompt-prefix", startFlags.promptPrefix)
 		if startFlags.proxyPort > 0 {
 			daemonArgs = append(daemonArgs, "--proxy", fmt.Sprintf("%d", startFlags.proxyPort))
 		}
@@ -86,8 +81,13 @@ var startCmd = &cobra.Command{
 			return fmt.Errorf("start daemon: %w", err)
 		}
 
-		time.Sleep(1 * time.Second)
+		if err := waitForDaemonReady(5 * time.Second); err != nil {
+			return err
+		}
 		fmt.Println("  ✓ Medula started in background")
+		if startFlags.watch {
+			return runLiveDashboard(time.Second)
+		}
 		showQueueDashboard()
 		return nil
 	},
@@ -136,52 +136,49 @@ func showQueueDashboard() {
 	}
 }
 
-func autoSetup() {
-	home, _ := os.UserHomeDir()
-	os.MkdirAll(filepath.Join(home, ".config", "medula"), 0755)
-
-	installService()
-	bindHotkey()
-
-	if _, err := exec.LookPath("skhd"); err != nil {
-		exec.Command("brew", "install", "koekeishiya/formulae/skhd").Run()
-	}
-	medulaBin, _ := exec.LookPath("medula")
-	if medulaBin == "" {
-		medulaBin = home + "/go/bin/medula"
-	}
-	skhdrc := fmt.Sprintf("cmd + alt - m : %s capture\n", medulaBin)
-	os.WriteFile(filepath.Join(home, ".skhdrc"), []byte(skhdrc), 0644)
-	launchctl := filepath.Join(home, "Library", "LaunchAgents", "com.koekeishiya.skhd.plist")
-	os.WriteFile(launchctl, []byte(skhdPlist()), 0644)
-	exec.Command("launchctl", "load", launchctl).Run()
-
-	checkPermissions()
-	proxy.EnsureCA()
-	fmt.Println("  ✓ Setup complete")
-}
-
-func skhdPlist() string {
-	return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.koekeishiya.skhd</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/opt/homebrew/bin/skhd</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-</dict>
-</plist>`
-}
-
 func detachAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Setpgid: true}
+}
+
+func waitForDaemonReady(timeout time.Duration) error {
+	return waitForDaemonReadyWithPaths(
+		session.DefaultPIDPath(),
+		session.DefaultKeeperPIDPath(),
+		timeout,
+		100*time.Millisecond,
+		processRunning,
+	)
+}
+
+func waitForDaemonReadyWithPaths(pidPath, keeperPath string, timeout, poll time.Duration, isRunning func(int) bool) error {
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		daemonPID, hasDaemonPID, err := readPID(pidPath)
+		if err != nil {
+			lastErr = err
+		} else if !hasDaemonPID {
+			lastErr = fmt.Errorf("daemon pid file not ready")
+		} else if !isRunning(daemonPID) {
+			lastErr = fmt.Errorf("daemon pid %d is not running", daemonPID)
+		} else {
+			keeperPID, hasKeeperPID, err := readPID(keeperPath)
+			if err != nil {
+				lastErr = err
+			} else if !hasKeeperPID {
+				lastErr = fmt.Errorf("keeper pid file not ready")
+			} else if !isRunning(keeperPID) {
+				lastErr = fmt.Errorf("keeper pid %d is not running", keeperPID)
+			} else {
+				return nil
+			}
+		}
+		time.Sleep(poll)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("unknown startup state")
+	}
+	return fmt.Errorf("daemon did not become ready within %s: %w; see ~/.config/medula/medula.log", timeout, lastErr)
 }
 
 func init() {
@@ -191,12 +188,13 @@ func init() {
 		"Cooldown between jobs per worker")
 	startCmd.Flags().DurationVarP(&startFlags.responseWait, "response-time", "R", 30*time.Second,
 		"Max time to wait for app response")
-	startCmd.Flags().StringVarP(&startFlags.promptPrefix, "prompt-prefix", "P",
-		"IMPORTANT: Make all decisions yourself. Do NOT ask clarifying questions. Choose reasonable defaults and proceed.\n\n",
-		"Prefix to prepend to every prompt (set to '' to disable)")
+	startCmd.Flags().StringVarP(&startFlags.promptPrefix, "prompt-prefix", "P", worker.DefaultPromptPrefix,
+		"Instruction wrapper for every worker prompt (set to '' to disable)")
 	startCmd.Flags().IntVarP(&startFlags.proxyPort, "proxy", "", 0,
 		"Start MITM proxy on port to intercept rate-limit headers")
 	startCmd.Flags().BoolVarP(&startFlags.foreground, "foreground", "F", false,
 		"Run in foreground (default: background)")
+	startCmd.Flags().BoolVarP(&startFlags.watch, "watch", "W", false,
+		"Show a live queue dashboard after starting")
 	rootCmd.AddCommand(startCmd)
 }

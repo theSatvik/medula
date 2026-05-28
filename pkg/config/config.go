@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 )
 
-type Config struct{}
+type Config struct {
+	App string `json:"app"`
+}
 
 func Default() *Config {
-	return &Config{}
+	return &Config{App: "codex"}
 }
 
 func Dir() string {
@@ -40,6 +42,9 @@ func Load() (*Config, error) {
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if cfg.App == "" {
+		cfg.App = Default().App
 	}
 	return &cfg, nil
 }

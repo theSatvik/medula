@@ -27,6 +27,28 @@ func (c *Clipboard) Restore() error {
 	return cmd.Run()
 }
 
+func (c *Clipboard) RestoreIfCurrent(expected string) error {
+	if c == nil {
+		return nil
+	}
+	current, err := ReadClipboard()
+	if err != nil {
+		return err
+	}
+	if current != expected {
+		return nil
+	}
+	return c.Restore()
+}
+
+func ReadClipboard() (string, error) {
+	out, err := exec.Command("pbpaste").Output()
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
 func WriteClipboard(text string) error {
 	cmd := exec.Command("pbcopy")
 	cmd.Stdin = strings.NewReader(text)
@@ -37,10 +59,10 @@ func ClearClipboard() error {
 	return WriteClipboard("")
 }
 
-func RestoreWithTimeout(c *Clipboard, timeout time.Duration) error {
+func RestoreWithTimeoutIfCurrent(c *Clipboard, expected string, timeout time.Duration) error {
 	done := make(chan error, 1)
 	go func() {
-		done <- c.Restore()
+		done <- c.RestoreIfCurrent(expected)
 	}()
 	select {
 	case err := <-done:

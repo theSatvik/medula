@@ -1,10 +1,10 @@
 BINARY=medula
 VERSION=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 
-.PHONY: build test clean lint vet run
+.PHONY: build test clean lint vet run link
 
 build:
-	go build -ldflags="-X 'github.com/satvikshrivas/medula/cmd.Version=$(VERSION)'" -o $(BINARY) .
+	go build -ldflags="-X 'github.com/theSatvik/medula/cmd.Version=$(VERSION)'" -o $(BINARY) .
 
 test:
 	go test ./... -v
@@ -24,6 +24,9 @@ run: build
 
 install:
 	go install ./...
+
+link:
+	npm link
 
 .PHONY: fmt
 fmt:

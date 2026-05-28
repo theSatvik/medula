@@ -7,7 +7,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/config"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 const timeFormat = "2006-01-02 15:04:05"
@@ -15,7 +16,8 @@ const timeFormat = "2006-01-02 15:04:05"
 var sessionCmd = &cobra.Command{
 	Use:     "session",
 	Short:   "Manage sessions",
-	GroupID: "sessions",
+	GroupID: "admin",
+	Hidden:  true,
 }
 
 var sessionCreateCmd = &cobra.Command{
@@ -32,6 +34,13 @@ var sessionCreateCmd = &cobra.Command{
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		app, _ := cmd.Flags().GetString("app")
+		if app == "" {
+			cfg, err := config.Load()
+			if err != nil {
+				return fmt.Errorf("load config: %w", err)
+			}
+			app = cfg.App
+		}
 
 		var prompt string
 		if len(args) > 0 && args[0] != "" {
@@ -53,7 +62,7 @@ var sessionCreateCmd = &cobra.Command{
 		}
 		defer store.Close()
 
-		sess, err := store.CreateNotify(prompt, app)
+		sess, _, err := store.EnqueueNotify(prompt, app)
 		if err != nil {
 			return fmt.Errorf("create session: %w", err)
 		}
@@ -166,7 +175,7 @@ func statusIcon(s *session.Session) string {
 	case session.StatusNeedsInput:
 		return "?"
 	case session.StatusRateLimited:
-		return "⏳" 
+		return "⏳"
 	}
 	return "?"
 }
@@ -185,8 +194,8 @@ func statusLabel(s *session.Session) string {
 }
 
 var sessionListCmd = &cobra.Command{
-	Use:   "list",
-	Short: "List sessions",
+	Use:     "list",
+	Short:   "List sessions",
 	Aliases: []string{"ls"},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		app, _ := cmd.Flags().GetString("app")

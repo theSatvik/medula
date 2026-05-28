@@ -3,32 +3,41 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"os/exec"
+	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 var stopCmd = &cobra.Command{
 	Use:     "stop",
 	Short:   "Stop the Medula daemon",
-	GroupID: "lifecycle",
+	GroupID: "main",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		pidPath := session.DefaultPIDPath()
-		data, err := os.ReadFile(pidPath)
+		pid, ok, err := readPID(pidPath)
 		if err != nil {
-			exec.Command("pkill", "-f", "medula daemon").Run()
-			exec.Command("pkill", "-f", "caffeinate").Run()
-			fmt.Println("✓ Medula stopped")
+			return err
+		}
+		if !ok {
+			fmt.Println("Medula is not running")
 			return nil
 		}
-		var pid int
-		fmt.Sscanf(string(data), "%d", &pid)
-		if proc, err := os.FindProcess(pid); err == nil {
-			proc.Signal(os.Kill)
+		if !processRunning(pid) {
+			os.Remove(pidPath)
+			os.Remove(session.DefaultKeeperPIDPath())
+			fmt.Println("Removed stale PID file")
+			return nil
 		}
-		exec.Command("pkill", "-f", "caffeinate").Run()
+		if err := signalProcess(pid, syscall.SIGTERM); err != nil {
+			return err
+		}
+		if !waitForExit(pid, 5*time.Second) {
+			return fmt.Errorf("daemon %d did not stop within 5s", pid)
+		}
 		os.Remove(pidPath)
+		os.Remove(session.DefaultKeeperPIDPath())
 		fmt.Println("✓ Medula stopped")
 		return nil
 	},

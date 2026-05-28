@@ -2,36 +2,49 @@ package cmd
 
 import (
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/health"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/health"
+	svc "github.com/theSatvik/medula/pkg/service"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 var statusCmd = &cobra.Command{
 	Use:     "status",
 	Short:   "Show daemon status, workers, and system health",
-	GroupID: "lifecycle",
+	GroupID: "main",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		running, _ := hasProcess("medula daemon")
-		if !running {
-			running, _ = hasProcess("medula start")
+		daemonPID, hasDaemonPID, err := readPID(session.DefaultPIDPath())
+		if err != nil {
+			return err
 		}
-		caffeinate, _ := hasProcess("caffeinate")
+		keeperPID, hasKeeperPID, err := readPID(session.DefaultKeeperPIDPath())
+		if err != nil {
+			return err
+		}
+		running := hasDaemonPID && processRunning(daemonPID)
+		keeperActive := hasKeeperPID && processRunning(keeperPID)
+		serviceStatus, _ := svc.Inspect()
 
 		fmt.Println("── Medula Status ──")
 		if running {
-			fmt.Println("  Daemon:  ✓ running")
+			fmt.Printf("  Daemon:  ✓ running (pid %d)\n", daemonPID)
 		} else {
 			fmt.Println("  Daemon:  ✗ not running")
 		}
-		if caffeinate {
-			fmt.Println("  Keeper:  ✓ active")
+		if keeperActive {
+			fmt.Printf("  Keeper:  ✓ active (pid %d)\n", keeperPID)
 		} else {
 			fmt.Println("  Keeper:  ✗ inactive")
+		}
+		if serviceStatus != nil && serviceStatus.Installed {
+			state := "installed"
+			if serviceStatus.Loaded {
+				state = "loaded"
+			}
+			fmt.Printf("  Service: %s\n", state)
 		}
 
 		store, err := session.NewStore(session.DefaultDBPath())
@@ -67,14 +80,6 @@ var statusCmd = &cobra.Command{
 		}
 		return nil
 	},
-}
-
-func hasProcess(name string) (bool, error) {
-	out, err := exec.Command("pgrep", "-f", name).Output()
-	if err != nil {
-		return false, nil
-	}
-	return len(strings.TrimSpace(string(out))) > 0, nil
 }
 
 func init() {

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -21,8 +22,8 @@ func certDir() string {
 	return filepath.Join(home, ".config", "medula")
 }
 
-func caCertPath() string  { return filepath.Join(certDir(), "medula-ca.pem") }
-func caKeyPath() string   { return filepath.Join(certDir(), "medula-ca-key.pem") }
+func caCertPath() string { return filepath.Join(certDir(), "medula-ca.pem") }
+func caKeyPath() string  { return filepath.Join(certDir(), "medula-ca-key.pem") }
 
 func loadOrCreateCA() (*tls.Certificate, error) {
 	caCert, err := tls.LoadX509KeyPair(caCertPath(), caKeyPath())
@@ -35,7 +36,10 @@ func loadOrCreateCA() (*tls.Certificate, error) {
 		return nil, fmt.Errorf("generate CA key: %w", err)
 	}
 
-	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	serial, err := newSerial()
+	if err != nil {
+		return nil, fmt.Errorf("generate CA serial: %w", err)
+	}
 	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
@@ -55,16 +59,29 @@ func loadOrCreateCA() (*tls.Certificate, error) {
 		return nil, fmt.Errorf("create CA cert: %w", err)
 	}
 
-	os.MkdirAll(certDir(), 0755)
+	if err := os.MkdirAll(certDir(), 0755); err != nil {
+		return nil, fmt.Errorf("create cert directory: %w", err)
+	}
 
-	certOut, _ := os.Create(caCertPath())
-	pem.Encode(certOut, &pem.Block{Type: "CERTIFICATE", Bytes: certDER})
-	certOut.Close()
+	certPEM, err := encodePEM(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+	if err != nil {
+		return nil, fmt.Errorf("encode CA cert: %w", err)
+	}
+	if err := os.WriteFile(caCertPath(), certPEM, 0644); err != nil {
+		return nil, fmt.Errorf("write CA cert: %w", err)
+	}
 
-	keyOut, _ := os.Create(caKeyPath())
-	privBytes, _ := x509.MarshalPKCS8PrivateKey(key)
-	pem.Encode(keyOut, &pem.Block{Type: "PRIVATE KEY", Bytes: privBytes})
-	keyOut.Close()
+	privBytes, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("marshal CA key: %w", err)
+	}
+	keyPEM, err := encodePEM(&pem.Block{Type: "PRIVATE KEY", Bytes: privBytes})
+	if err != nil {
+		return nil, fmt.Errorf("encode CA key: %w", err)
+	}
+	if err := os.WriteFile(caKeyPath(), keyPEM, 0600); err != nil {
+		return nil, fmt.Errorf("write CA key: %w", err)
+	}
 
 	caCert = tls.Certificate{
 		Certificate: [][]byte{certDER},
@@ -94,7 +111,10 @@ func generateHostCert(ca *tls.Certificate, host string) (*tls.Certificate, error
 		hostname = h
 	}
 
-	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	serial, err := newSerial()
+	if err != nil {
+		return nil, fmt.Errorf("generate host serial: %w", err)
+	}
 	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
@@ -119,6 +139,18 @@ func generateHostCert(ca *tls.Certificate, host string) (*tls.Certificate, error
 		Certificate: [][]byte{certDER, ca.Certificate[0]},
 		PrivateKey:  key,
 	}, nil
+}
+
+func newSerial() (*big.Int, error) {
+	return rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+}
+
+func encodePEM(block *pem.Block) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := pem.Encode(&buf, block); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func CACertPath() string {

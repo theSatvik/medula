@@ -21,7 +21,7 @@ var Thresholds = struct {
 	CPU    float64
 	Memory float64
 	Disk   float64
-}{CPU: 90, Memory: 98, Disk: 90}
+}{CPU: 90, Memory: 90, Disk: 90}
 
 func Check() (*Report, error) {
 	r := &Report{}

@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/satvikshrivas/medula/pkg/mac"
+	"github.com/theSatvik/medula/pkg/mac"
 )
 
 type PerplexityDesktop struct{}
 
-func (p *PerplexityDesktop) Name() string    { return "perplexity" }
+func (p *PerplexityDesktop) Name() string     { return "perplexity" }
 func (p *PerplexityDesktop) BundleID() string { return "com.perplexity.Perplexity" }
 
 func (p *PerplexityDesktop) Detect(ctx context.Context) (AppStatus, error) {
@@ -36,7 +36,7 @@ func (p *PerplexityDesktop) Inject(ctx context.Context, prompt string) error {
 	if err != nil {
 		return transientErr("inject", p.Name(), fmt.Errorf("save clipboard: %w", err))
 	}
-	defer mac.RestoreWithTimeout(clip, 2*time.Second)
+	defer mac.RestoreWithTimeoutIfCurrent(clip, prompt, 2*time.Second)
 
 	if err := mac.WriteClipboard(prompt); err != nil {
 		return transientErr("inject", p.Name(), fmt.Errorf("write clipboard: %w", err))

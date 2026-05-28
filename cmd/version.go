@@ -11,7 +11,7 @@ var Version = "0.2.0"
 var versionCmd = &cobra.Command{
 	Use:     "version",
 	Short:   "Print version",
-	GroupID: "config",
+	GroupID: "admin",
 	Run: func(cmd *cobra.Command, args []string) {
 		fmt.Printf("Medula v%s\n", Version)
 	},

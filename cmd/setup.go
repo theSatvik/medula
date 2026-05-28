@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,27 +10,88 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/proxy"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/proxy"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 var setupCmd = &cobra.Command{
 	Use:     "setup",
-	Short:   "One-time setup: install service, bind hotkey, configure",
-	GroupID: "lifecycle",
+	Short:   "One-time setup: install capture helper, bind hotkey, configure",
+	GroupID: "main",
 	RunE: func(cmd *cobra.Command, args []string) error {
-	confirmed := ask("\n  Medula Setup will:\n" +
-		"    1. Install 'Medula Capture' macOS Service\n" +
-		"    2. Bind Cmd+Option+M as the capture hotkey\n" +
-		"    3. Request Accessibility permission if needed\n\n  Proceed?")
+		return runSetup(true)
+	},
+}
+
+type setupState struct {
+	CaptureServiceInstalled bool
+	HotkeyRegistered        bool
+	AccessibilityGranted    bool
+}
+
+func (s setupState) Ready() bool {
+	return s.CaptureServiceInstalled && s.HotkeyRegistered && s.AccessibilityGranted
+}
+
+func (s setupState) MissingSummary() string {
+	var missing []string
+	if !s.CaptureServiceInstalled {
+		missing = append(missing, "capture service")
+	}
+	if !s.HotkeyRegistered {
+		missing = append(missing, "hotkey")
+	}
+	if !s.AccessibilityGranted {
+		missing = append(missing, "Accessibility permission")
+	}
+	if len(missing) == 0 {
+		return "nothing"
+	}
+	return strings.Join(missing, ", ")
+}
+
+func currentSetupState() setupState {
+	return setupState{
+		CaptureServiceInstalled: pathExists(servicePath()),
+		HotkeyRegistered:        hotkeyRegistered(),
+		AccessibilityGranted:    accessibilityGranted(),
+	}
+}
+
+func ensureSetupBeforeStart() error {
+	state := currentSetupState()
+	if state.Ready() {
+		return nil
+	}
+	missing := state.MissingSummary()
+	if !stdinIsTerminal() {
+		fmt.Printf("  Setup incomplete (%s). Run `medula setup` to enable hotkey capture.\n", missing)
+		return nil
+	}
+	if !ask(fmt.Sprintf("\n  Setup incomplete (%s). Run medula setup now?", missing)) {
+		fmt.Println("  Continuing without hotkey setup. Run `medula setup` later.")
+		return nil
+	}
+	return runSetup(false)
+}
+
+func runSetup(confirm bool) error {
+	if confirm {
+		confirmed := ask("\n  Medula Setup will:\n" +
+			"    1. Install 'Medula Capture' macOS Service\n" +
+			"    2. Bind Cmd+Option+M as the capture hotkey\n" +
+			"    3. Request Accessibility permission if needed\n\n  Proceed?")
 		if !confirmed {
 			fmt.Println("  Cancelled.")
 			return nil
 		}
+	}
 
-		fmt.Println("\n── Step 1: Service ──")
-		installService()
-		fmt.Println("  ✓ Medula Capture service installed")
+	fmt.Println("\n── Step 1: Capture Service ──")
+	if err := installCaptureService(); err != nil {
+		return fmt.Errorf("install capture service: %w", err)
+	}
+	fmt.Println("  ✓ Medula Capture service installed")
 
 	fmt.Println("\n── Step 2: Hotkey (Cmd+Option+M) ──")
 	bindHotkey()
@@ -36,11 +99,12 @@ var setupCmd = &cobra.Command{
 	installSkhd()
 
 	fmt.Println("\n── Step 3: Permissions ──")
-		checkPermissions()
+	checkPermissions()
 
 	fmt.Println("\n── Step 4: Proxy (optional) ──")
-	proxy.EnsureCA()
-	if ask("  Set up MITM proxy for rate-limit detection?") {
+	if err := proxy.EnsureCA(); err != nil {
+		fmt.Printf("  ⚠ proxy CA: %v\n", err)
+	} else if ask("  Set up MITM proxy for rate-limit detection?") {
 		fmt.Printf("  CA cert: %s\n", proxy.CACertPath())
 		fmt.Println("  To trust it (for HTTPS inspection):")
 		fmt.Println("    sudo security add-trusted-cert -d -r trustRoot -k \\")
@@ -54,14 +118,19 @@ var setupCmd = &cobra.Command{
 	runDiagnostics()
 
 	fmt.Println("\n✓ Setup done. Select any text on your screen and press Cmd+Option+M.")
-	fmt.Println("  Then run: medula queue list")
-		return nil
-	},
+	fmt.Println("  Then run: medula queue")
+	return nil
 }
 
-func installService() {
+func installCaptureService() error {
 	serviceDir := filepath.Join(homeDir(), "Library", "Services", "Medula Capture.workflow", "Contents")
-	os.MkdirAll(serviceDir, 0755)
+	if err := os.MkdirAll(serviceDir, 0755); err != nil {
+		return fmt.Errorf("create service directory: %w", err)
+	}
+	medulaBin, err := medulaExecutablePath()
+	if err != nil {
+		return err
+	}
 
 	infoPlist := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -85,9 +154,23 @@ func installService() {
 	</array>
 </dict>
 </plist>`
-	os.WriteFile(filepath.Join(serviceDir, "Info.plist"), []byte(infoPlist), 0644)
+	if err := os.WriteFile(filepath.Join(serviceDir, "Info.plist"), []byte(infoPlist), 0644); err != nil {
+		return fmt.Errorf("write Info.plist: %w", err)
+	}
 
-	wflow := `<?xml version="1.0" encoding="UTF-8"?>
+	wflow := captureWorkflowDocument(medulaBin)
+	if err := os.WriteFile(filepath.Join(serviceDir, "document.wflow"), []byte(wflow), 0644); err != nil {
+		return fmt.Errorf("write document.wflow: %w", err)
+	}
+
+	exec.Command("/usr/bin/killall", "pbs", "cfprefsd").Run()
+	return nil
+}
+
+func captureWorkflowDocument(medulaBin string) string {
+	command := fmt.Sprintf(`export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/go/bin"
+%s capture --clear`, shellQuote(medulaBin))
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -109,8 +192,7 @@ func installService() {
 				<key>ActionProperties</key>
 				<dict>
 					<key>COMMAND_STRING</key>
-					<string>export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/go/bin"
-medula capture</string>
+					<string>%s</string>
 					<key>inputMethod</key>
 					<integer>0</integer>
 					<key>outputMethod</key>
@@ -159,10 +241,36 @@ medula capture</string>
 	<key>inputType</key>
 	<string>text</string>
 </dict>
-</plist>`
-	os.WriteFile(filepath.Join(serviceDir, "document.wflow"), []byte(wflow), 0644)
+</plist>`, xmlText(command))
+}
 
-	exec.Command("/usr/bin/killall", "pbs", "cfprefsd").Run()
+func medulaExecutablePath() (string, error) {
+	if wrapper := os.Getenv("MEDULA_WRAPPER"); wrapper != "" {
+		absWrapper, err := filepath.Abs(wrapper)
+		if err != nil {
+			return "", fmt.Errorf("resolve wrapper path: %w", err)
+		}
+		return absWrapper, nil
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("find executable: %w", err)
+	}
+	absBin, err := filepath.Abs(bin)
+	if err != nil {
+		return "", fmt.Errorf("resolve executable path: %w", err)
+	}
+	return absBin, nil
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+func xmlText(value string) string {
+	var buf bytes.Buffer
+	xml.EscapeText(&buf, []byte(value))
+	return buf.String()
 }
 
 func bindHotkey() {
@@ -194,14 +302,21 @@ func installSkhd() {
 		fmt.Printf("  ⚠ skhd install failed: %s\n", strings.TrimSpace(string(out)))
 		return
 	}
-	medulaBin, _ := exec.LookPath("medula")
-	if medulaBin == "" {
-		medulaBin = home + "/go/bin/medula"
+	medulaBin, err := medulaExecutablePath()
+	if err != nil {
+		fmt.Printf("  ⚠ medula binary lookup failed: %v\n", err)
+		return
 	}
-	config := fmt.Sprintf(`cmd + alt - m : %s capture
-`, medulaBin)
-	os.WriteFile(skhdrc, []byte(config), 0644)
-	exec.Command("brew", "services", "start", "skhd").Run()
+	config := fmt.Sprintf(`cmd + alt - m : %s capture --clear
+`, shellQuote(medulaBin))
+	if err := os.WriteFile(skhdrc, []byte(config), 0644); err != nil {
+		fmt.Printf("  ⚠ skhd config failed: %v\n", err)
+		return
+	}
+	if out, err := exec.Command("brew", "services", "start", "skhd").CombinedOutput(); err != nil {
+		fmt.Printf("  ⚠ skhd service start failed: %s\n", strings.TrimSpace(string(out)))
+		return
+	}
 	fmt.Println("  ✓ skhd installed, Cmd+Option+M bound via skhd")
 }
 
@@ -239,8 +354,7 @@ func runDiagnostics() {
 		fmt.Printf("  ✓ Service: %s\n", servicePath())
 	}
 
-	out, _ := exec.Command("defaults", "read", "com.apple.services", "NSUserKeyEquivalents").Output()
-	if strings.Contains(string(out), "Medula Capture") {
+	if hotkeyRegistered() {
 		fmt.Println("  ✓ Hotkey: registered in system preferences")
 	}
 }
@@ -252,6 +366,30 @@ func servicePath() string {
 func homeDir() string {
 	d, _ := os.UserHomeDir()
 	return d
+}
+
+func pathExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func hotkeyRegistered() bool {
+	out, _ := exec.Command("defaults", "read", "com.apple.services", "NSUserKeyEquivalents").Output()
+	return strings.Contains(string(out), "Medula Capture")
+}
+
+func accessibilityGranted() bool {
+	out, err := exec.Command("osascript", "-e",
+		`tell application "System Events" to get name of first process whose frontmost is true`).Output()
+	return err == nil && len(strings.TrimSpace(string(out))) > 0
+}
+
+func stdinIsTerminal() bool {
+	info, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return (info.Mode() & os.ModeCharDevice) != 0
 }
 
 func ask(prompt string) bool {

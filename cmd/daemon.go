@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/app"
-	"github.com/satvikshrivas/medula/pkg/health"
-	"github.com/satvikshrivas/medula/pkg/keeper"
-	"github.com/satvikshrivas/medula/pkg/proxy"
-	"github.com/satvikshrivas/medula/pkg/session"
-	"github.com/satvikshrivas/medula/pkg/worker"
+	"github.com/theSatvik/medula/pkg/app"
+	"github.com/theSatvik/medula/pkg/health"
+	"github.com/theSatvik/medula/pkg/keeper"
+	"github.com/theSatvik/medula/pkg/proxy"
+	"github.com/theSatvik/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/worker"
 )
 
 func initFileLogging() {
@@ -43,10 +43,18 @@ func daemonRun(cmd *cobra.Command, args []string) error {
 	initFileLogging()
 	log.Println("daemon starting")
 
-	home, _ := os.UserHomeDir()
-	os.MkdirAll(filepath.Join(home, ".config", "medula"), 0755)
-	os.WriteFile(session.DefaultPIDPath(), []byte(fmt.Sprintf("%d", os.Getpid())), 0644)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("find home directory: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".config", "medula"), 0755); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+	if err := os.WriteFile(session.DefaultPIDPath(), []byte(fmt.Sprintf("%d", os.Getpid())), 0644); err != nil {
+		return fmt.Errorf("write daemon pid: %w", err)
+	}
 	defer os.Remove(session.DefaultPIDPath())
+	defer os.Remove(session.DefaultKeeperPIDPath())
 
 	func() {
 		if s, err := session.NewStore(session.DefaultDBPath()); err == nil {
@@ -62,11 +70,33 @@ func daemonRun(cmd *cobra.Command, args []string) error {
 	if err := kpr.Start(); err != nil {
 		return fmt.Errorf("start keeper: %w", err)
 	}
+	if pid := kpr.PID(); pid > 0 {
+		if err := os.WriteFile(session.DefaultKeeperPIDPath(), []byte(fmt.Sprintf("%d", pid)), 0644); err != nil {
+			kpr.Stop()
+			return fmt.Errorf("write keeper pid: %w", err)
+		}
+	}
 	fmt.Println("  • Keeper active (system will stay awake)")
 
 	var proxyServer *proxy.Proxy
 	if startFlags.proxyPort > 0 {
 		rlStore := proxy.NewStore()
+		rlStore.OnUpdate(func(appName string, info *proxy.RateLimitInfo) {
+			if info == nil || info.ResetAt.IsZero() || !time.Now().Before(info.ResetAt) {
+				return
+			}
+			s, err := session.NewStore(session.DefaultDBPath())
+			if err != nil {
+				log.Printf("[proxy] open session store: %v", err)
+				return
+			}
+			defer s.Close()
+			if err := s.RateLimitApp(appName, info.ResetAt); err != nil {
+				log.Printf("[proxy] set app rate limit for %s: %v", appName, err)
+				return
+			}
+			log.Printf("[proxy] app %s paused until %s", appName, info.ResetAt.Format(time.RFC3339))
+		})
 		var err error
 		proxyServer, err = proxy.NewProxy(rlStore, startFlags.proxyPort)
 		if err != nil {
@@ -81,7 +111,6 @@ func daemonRun(cmd *cobra.Command, args []string) error {
 	pool.DefaultCooldown = startFlags.cooldown
 	pool.DefaultResponseWait = startFlags.responseWait
 	pool.DefaultPromptPrefix = startFlags.promptPrefix
-	pool.DefaultMaxQRetries = 2
 
 	targets := startFlags.workers
 	if len(targets) == 0 {
@@ -142,7 +171,7 @@ func init() {
 	daemonCmd.Flags().StringSliceVarP(&startFlags.workers, "worker", "w", nil, "")
 	daemonCmd.Flags().DurationVarP(&startFlags.cooldown, "cooldown", "C", 15*time.Second, "")
 	daemonCmd.Flags().DurationVarP(&startFlags.responseWait, "response-time", "R", 30*time.Second, "")
-	daemonCmd.Flags().StringVarP(&startFlags.promptPrefix, "prompt-prefix", "P", "", "")
+	daemonCmd.Flags().StringVarP(&startFlags.promptPrefix, "prompt-prefix", "P", worker.DefaultPromptPrefix, "")
 	daemonCmd.Flags().IntVarP(&startFlags.proxyPort, "proxy", "", 0, "")
 	daemonCmd.Flags().BoolVarP(&startFlags.foreground, "foreground", "F", false, "")
 	rootCmd.AddCommand(daemonCmd)

@@ -6,12 +6,15 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/config"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 var promptCmd = &cobra.Command{
-	Use:   "prompt",
-	Short: "Open a dialog to type a prompt and queue it",
+	Use:     "prompt",
+	Short:   "Open a dialog to type a prompt and queue it",
+	GroupID: "admin",
+	Hidden:  true,
 	Long: `Opens a macOS dialog box where you can type or paste a prompt.
 No hotkey needed — runs from any terminal.
 
@@ -22,7 +25,11 @@ The dialog remembers your app choice for the session.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		app, _ := cmd.Flags().GetString("app")
 		if app == "" {
-			app = "codex"
+			cfg, err := config.Load()
+			if err != nil {
+				return fmt.Errorf("load config: %w", err)
+			}
+			app = cfg.App
 		}
 
 		text, err := dialogPrompt(app)
@@ -40,9 +47,15 @@ The dialog remembers your app choice for the session.`,
 		}
 		defer store.Close()
 
-		sess, err := store.CreateNotify(text, app)
+		sess, created, err := store.EnqueueNotify(text, app)
 		if err != nil {
 			return fmt.Errorf("create session: %w", err)
+		}
+		if !created {
+			fmt.Printf("↺ already queued %s (%s, %d chars)\n", sess.QID, app, len(text))
+			exec.Command("osascript", "-e",
+				fmt.Sprintf(`display notification "%s already queued in Medula" with title "Medula"`, sess.QID)).Run()
+			return nil
 		}
 		fmt.Printf("✓ queued %s (%s, %d chars)\n", sess.QID, app, len(text))
 		exec.Command("osascript", "-e",
@@ -70,6 +83,6 @@ return text returned of theResponse
 }
 
 func init() {
-	promptCmd.Flags().StringP("app", "a", "", "App tag (default: codex)")
+	promptCmd.Flags().StringP("app", "a", "", "App tag (default: config app)")
 	rootCmd.AddCommand(promptCmd)
 }

@@ -4,13 +4,13 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 var recoverCmd = &cobra.Command{
 	Use:     "recover",
 	Short:   "Reset orphaned claimed sessions to pending after a crash",
-	GroupID: "lifecycle",
+	GroupID: "admin",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := session.NewStore(session.DefaultDBPath())
 		if err != nil {

@@ -1,12 +1,13 @@
 package proxy
 
 import (
+	"bufio"
 	"crypto/tls"
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,8 +22,9 @@ type RateLimitInfo struct {
 }
 
 type Store struct {
-	mu   sync.RWMutex
-	rl   map[string]*RateLimitInfo // key: app name
+	mu       sync.RWMutex
+	rl       map[string]*RateLimitInfo // key: app name
+	onUpdate func(app string, info *RateLimitInfo)
 }
 
 func NewStore() *Store {
@@ -40,8 +42,18 @@ func (s *Store) Get(app string) *RateLimitInfo {
 
 func (s *Store) Set(app string, info *RateLimitInfo) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.rl[app] = info
+	onUpdate := s.onUpdate
+	s.mu.Unlock()
+	if onUpdate != nil {
+		onUpdate(app, info)
+	}
+}
+
+func (s *Store) OnUpdate(fn func(app string, info *RateLimitInfo)) {
+	s.mu.Lock()
+	s.onUpdate = fn
+	s.mu.Unlock()
 }
 
 func (s *Store) Remaining(app string) int {
@@ -73,6 +85,9 @@ func NewProxy(rlStore *Store, port int) (*Proxy, error) {
 	ca, err := loadOrCreateCA()
 	if err != nil {
 		return nil, fmt.Errorf("load CA: %w", err)
+	}
+	if rlStore == nil {
+		rlStore = NewStore()
 	}
 
 	p := &Proxy{
@@ -146,12 +161,6 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Proxy) handleHTTPS(w http.ResponseWriter, r *http.Request) {
-	destConn, err := net.DialTimeout("tcp", r.Host, 10*time.Second)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
-	}
-
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "hijacking not supported", http.StatusInternalServerError)
@@ -168,7 +177,6 @@ func (p *Proxy) handleHTTPS(w http.ResponseWriter, r *http.Request) {
 	hostCert, err := generateHostCert(p.ca, r.Host)
 	if err != nil {
 		clientConn.Close()
-		destConn.Close()
 		return
 	}
 
@@ -179,36 +187,51 @@ func (p *Proxy) handleHTTPS(w http.ResponseWriter, r *http.Request) {
 	tlsConn := tls.Server(clientConn, tlsConfig)
 	if err := tlsConn.Handshake(); err != nil {
 		tlsConn.Close()
-		destConn.Close()
 		return
 	}
+	defer tlsConn.Close()
 
-	destTLSConn := tls.Client(destConn, &tls.Config{
-		InsecureSkipVerify: true,
-	})
-	if err := destTLSConn.Handshake(); err != nil {
-		tlsConn.Close()
-		destTLSConn.Close()
-		return
-	}
+	p.proxyHTTPSRequests(tlsConn, r.Host)
+}
 
-	go func() {
-		readBuf := make([]byte, 32*1024)
-		for {
-			n, err := destTLSConn.Read(readBuf)
-			if n > 0 {
-				p.inspectResponseBytes(readBuf[:n], r.Host)
-				tlsConn.Write(readBuf[:n])
-			}
-			if err != nil {
-				break
-			}
+func (p *Proxy) proxyHTTPSRequests(client io.ReadWriter, host string) {
+	reader := bufio.NewReader(client)
+	transport := &http.Transport{Proxy: nil}
+	defer transport.CloseIdleConnections()
+
+	for {
+		req, err := http.ReadRequest(reader)
+		if err != nil {
+			return
 		}
-	}()
+		req.RequestURI = ""
+		if req.URL.Scheme == "" {
+			req.URL.Scheme = "https"
+		}
+		if req.URL.Host == "" {
+			req.URL.Host = host
+		}
+		if req.Host == "" {
+			req.Host = host
+		}
 
-	io.Copy(destTLSConn, tlsConn)
-	tlsConn.Close()
-	destTLSConn.Close()
+		resp, err := transport.RoundTrip(req)
+		if err != nil {
+			writeBadGateway(client)
+			return
+		}
+		p.inspectHeaders(resp, host)
+		if err := resp.Write(client); err != nil {
+			resp.Body.Close()
+			return
+		}
+		resp.Body.Close()
+	}
+}
+
+func writeBadGateway(w io.Writer) {
+	body := http.StatusText(http.StatusBadGateway)
+	fmt.Fprintf(w, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: %d\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n%s", len(body), body)
 }
 
 func (p *Proxy) inspectHeaders(resp *http.Response, host string) {
@@ -231,7 +254,8 @@ func (p *Proxy) inspectHeaders(resp *http.Response, host string) {
 		fmt.Sscanf(v, "%d", &remaining)
 	}
 
-	if resetStr == "" && remaining < 0 {
+	isLimited := resp.StatusCode == http.StatusTooManyRequests || remaining == 0 || resp.Header.Get("retry-after") != ""
+	if !isLimited || (resetStr == "" && remaining < 0) {
 		return
 	}
 
@@ -242,7 +266,7 @@ func (p *Proxy) inspectHeaders(resp *http.Response, host string) {
 	}
 
 	if resetStr != "" {
-		if sec, err := fmt.Sscanf(resetStr, "%d"); err == nil {
+		if sec, err := strconv.Atoi(strings.TrimSpace(resetStr)); err == nil {
 			info.RetryAfter = sec
 			info.ResetAt = time.Now().Add(time.Duration(sec) * time.Second)
 		} else if t, err := time.Parse(time.RFC1123, resetStr); err == nil {
@@ -258,18 +282,6 @@ func (p *Proxy) inspectHeaders(resp *http.Response, host string) {
 
 	p.rlStore.Set(app, info)
 	log.Printf("[proxy] %s: remaining=%d, reset_at=%s", app, remaining, info.ResetAt.Format(time.RFC3339))
-}
-
-func (p *Proxy) inspectResponseBytes(data []byte, host string) {
-	app := detectApp(host)
-	if app == "" {
-		return
-	}
-
-	lower := strings.ToLower(string(data))
-	if strings.Contains(lower, "rate_limit") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "retry-after") {
-		log.Printf("[proxy] %s: rate limit detected in response body", app)
-	}
 }
 
 func detectApp(host string) string {

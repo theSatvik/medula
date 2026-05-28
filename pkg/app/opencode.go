@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/satvikshrivas/medula/pkg/mac"
+	"github.com/theSatvik/medula/pkg/mac"
 )
 
 type OpenCodeDesktop struct{}
 
-func (o *OpenCodeDesktop) Name() string { return "opencode" }
+func (o *OpenCodeDesktop) Name() string     { return "opencode" }
 func (o *OpenCodeDesktop) BundleID() string { return "dev.warp.Warp-Stable" }
 
 func (o *OpenCodeDesktop) Detect(ctx context.Context) (AppStatus, error) {
@@ -29,7 +29,7 @@ func (o *OpenCodeDesktop) Inject(ctx context.Context, prompt string) error {
 	if err != nil {
 		return transientErr("inject", o.Name(), fmt.Errorf("save clipboard: %w", err))
 	}
-	defer mac.RestoreWithTimeout(clip, 2*time.Second)
+	defer mac.RestoreWithTimeoutIfCurrent(clip, prompt, 2*time.Second)
 
 	if err := mac.WriteClipboard(prompt); err != nil {
 		return transientErr("inject", o.Name(), fmt.Errorf("write clipboard: %w", err))

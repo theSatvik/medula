@@ -10,23 +10,24 @@ Medula is a tool **for AI assistants**, not an AI client. It never calls a model
 
 ```
 User types prompt → hits hotkey
-  → Assistant runs: medula session create "prompt" 
+  → Medula runs: medula capture --clear
   → Medula stores in Bolt DB, returns QID
 
-Assistant is free → pulls next task
-  → runs: medula session next 
-  → gets: QID + prompt
+Worker is free → pulls next task
+  → claims the next ready queued session for its app
+  → injects the prompt into the desktop assistant
 
-Assistant does AI work → reports back
-  → runs: medula session complete <qid> --result "..."
-  → or: medula session fail <qid> --error "..."
-  → or: medula session retry <qid>  (exponential backoff)
+Desktop assistant responds → Medula records outcome
+  → completed when a response is visible
+  → needs input when the app asks for clarification
+  → rate limited or retryable when output indicates waiting
 ```
 
 ### Key Principles
 - **No API keys** — Medula never touches credentials. The assistant owns its keys.
 - **No model providers** — Medula doesn't know what model runs the task. The app tag is the assistant name (`codex`, `claude-desktop`, `open-code`), not a model provider.
 - **1:1 QID → Session** — Every QID maps to exactly one prompt. No multiple tasks per ID.
+- **No active duplicates** — The same prompt is not enqueued twice for the same app while an existing session is pending, claimed, waiting for input, or rate-limited.
 - **Persist on crash** — Bolt DB at `~/.config/medula/medula.db`. Survives reboot. `medula recover` resets orphaned sessions.
 
 ## Session Lifecycle
@@ -35,26 +36,26 @@ Assistant does AI work → reports back
   ┌─────────┐
   │ pending │ ◄────────────────────────────┐
   └────┬────┘                              │
-       │ session next                      │ session retry
+       │ worker claim                      │ retry/backoff expiry
        ▼                                   │ (exponential backoff)
   ┌─────────┐                              │
   │ claimed │                              │
   └────┬────┘                              │
        │                                   │
-       ├── session complete ───► ┌──────────┐
+       ├── worker complete ───► ┌──────────┐
        │                         │completed │
        │                         └──────────┘
        │
-       └── session fail ───────► ┌───────┐
+       └── worker fail ─────────► ┌───────┐
                                 │ failed │
                                 └───────┘
-                                     │ session retry (with backoff)
+                                     │ retry (with backoff)
                                      └────────────────────────────┘
 ```
 
 ### Exponential Backoff
 
-When `session retry <qid>` is called, Medula waits before offering the session again:
+When a retry is scheduled, Medula waits before offering the session again:
 
 | Retry # | Delay  | Cumulative |
 |---------|--------|------------|
@@ -64,32 +65,45 @@ When `session retry <qid>` is called, Medula waits before offering the session a
 | 4       | 135 min| 200 min    |
 | 5       | 405 min| ~10 hrs    |
 
-`session next ` skips sessions still in backoff.
+Workers skip sessions still in backoff.
+
+When a desktop worker can read a visible rate-limit reset message, Medula should prefer that reset time over blind exponential probing and temporarily skip other work for the same app. Without the optional proxy, this is driven by UI text captured from the desktop app after prompt injection; when the just-sent prompt is visible, Medula inspects the text after that prompt first.
 
 ## Commands
 
-### Lifecycle
+### Main Flow
 
 | Command | Description |
 |---------|-------------|
-| `medula start` | Start daemon (keeper + health monitor) |
+| `medula setup` | Install capture/hotkey helpers |
+| `medula start` | Start daemon (keeper + health monitor); offers setup if capture/hotkey permissions are missing |
+| `medula start --watch` | Start daemon and keep a live terminal dashboard open |
 | `medula stop` | Stop daemon, release wake lock |
+| `medula status` | Show daemon status and system health |
+| `medula watch` | Show a live queue dashboard for an already-running daemon |
+| `medula capture --clear` | Capture and clear the source input after queueing |
+| `medula queue` | Show queued work |
+| `medula queue show <qid>` | Show session details |
+
+### Maintenance
+
+| Command | Description |
+|---------|-------------|
 | `medula recover` | Reset orphaned `claimed` → `pending` after crash |
 | `medula clean` | Wipe all sessions from the queue |
-| `medula status` | Show daemon status and system health |
 | `medula version` | Print version |
 
-### Session Management
+### Advanced Commands
 
 | Command | Description |
 |---------|-------------|
-| `medula session create <prompt>` | Create session, returns QID |
-| `medula session next` | Claim next pending session |
-| `medula session complete <qid>` | Mark completed with result |
-| `medula session fail <qid>` | Mark failed with error |
-| `medula session retry <qid>` | Schedule retry with exponential backoff |
-| `medula session list` | List all sessions (--app, --status filters) |
-| `medula session show <qid>` | Show session details |
+| `medula service install` | Install Medula as a user launchd service |
+| `medula service start` | Start the installed launchd service |
+| `medula service stop` | Stop the launchd service |
+| `medula service status` | Show launchd service status |
+| `medula service uninstall` | Remove the launchd service |
+| `medula session ...` | Low-level queue operations for scripts/debugging |
+| `medula worker ...` | Low-level desktop worker controls |
 
 ### Configuration
 
@@ -109,7 +123,7 @@ Single JSON file at `~/.config/medula/config.json`:
 }
 ```
 
-- `app` — default assistant name used when `--app` is not passed to `session create`
+- `app` — default assistant name used when capture or low-level session creation has no explicit app
 
 ## Persistence
 
@@ -122,13 +136,12 @@ Bolt DB at `~/.config/medula/medula.db`. Tasks survive process kills and system 
 │              AI Assistant                  │
 │  (Codex / Claude Code / Claude Desktop)   │
 │  ┌──────────────────────────────────────┐ │
-│  │  • Creates sessions via CLI          │ │
-│  │  • Pulls next pending session        │ │
+│  │  • Receives prompts from worker      │ │
 │  │  • Runs AI work (owns API keys)      │ │
-│  │  • Reports result back               │ │
+│  │  • Shows response in its UI          │ │
 │  └──────────────────────────────────────┘ │
 └──────────────────┬───────────────────────┘
-                   │ medula session create/next/complete
+                   │ medula capture / worker claim
                    ▼
 ┌──────────────────────────────────────────┐
 │                Medula                      │
@@ -149,23 +162,26 @@ Bolt DB at `~/.config/medula/medula.db`. Tasks survive process kills and system 
 ## Validation Checklist
 
 ### P0 — Lifecycle
-- [ ] `medula start` launches caffeinate (verify `pgrep caffeinate`)
-- [ ] `medula stop` kills caffeinate, restores normal sleep
+- [ ] `medula start` launches the daemon and owned `caffeinate` process
+- [ ] `medula start` skips setup when capture/hotkey permissions are ready
+- [ ] `medula start` offers one-time setup when capture/hotkey permissions are missing in an interactive terminal
+- [ ] `medula start --watch` shows live queue counts and pending messages until Ctrl+C
+- [ ] `medula stop` stops the daemon, releases the owned wake lock, and leaves unrelated `caffeinate` processes alone
 - [ ] `medula status` shows CPU, Memory, Disk, Uptime
 - [ ] `medula status` warns when Mem > 90%, CPU > 90%, Disk > 90%
 
-### P0 — Sessions
-- [ ] `medula session create "prompt"` returns a 6-char QID
-- [ ] `medula session create "prompt" ` tags with app
-- [ ] `medula session create` without --app uses config's default app
-- [ ] `medula session next` claims the oldest pending session
-- [ ] `medula session next ` filters by app
-- [ ] `medula session next` skips sessions in backoff
-- [ ] `medula session complete <qid> --result "..."` marks completed
-- [ ] `medula session fail <qid> --error "..."` marks failed
-- [ ] `medula session retry <qid>` resets to pending with backoff delay
-- [ ] `medula session list` shows all sessions with status
-- [ ] `medula session show <qid>` shows full details
+### P0 — Queue
+- [ ] `medula capture --clear` captures the frontmost prompt, queues it, and clears the source input
+- [ ] Captured sessions receive a 6-char QID
+- [ ] Captured sessions are tagged with the detected or configured app
+- [ ] Duplicate active prompts for the same app return the existing QID instead of creating another session
+- [ ] Capture restores the clipboard only if Medula still owns the clipboard content
+- [ ] Workers claim the oldest pending session for their app
+- [ ] Workers skip sessions in backoff or app-level rate-limit windows
+- [ ] Completed work is marked `completed`
+- [ ] Failed work is marked `failed` or scheduled for retry
+- [ ] `medula queue` shows queued work with status
+- [ ] `medula queue show <qid>` shows full details
 
 ### P0 — Persistence
 - [ ] Sessions survive process kill + restart
@@ -186,6 +202,8 @@ Bolt DB at `~/.config/medula/medula.db`. Tasks survive process kills and system 
 
 ```
 main.go              Entry point
+package.json         Local npm link shim for developer installs
+bin/medula           npm-linked wrapper that builds/runs the Go CLI
 cmd/
   root.go            Root cobra command
   start.go           Daemon: keeper + health monitor
@@ -195,12 +213,14 @@ cmd/
   session.go         Session subcommands
   config.go          Config subcommands
   status.go          Status + health
+  service.go         launchd service management
   version.go         Version
 pkg/
   config/            JSON config (~/.config/medula/config.json)
   session/           Bolt DB session store + operations
   keeper/            macOS caffeinate manager
   health/            CPU/Memory/Disk checks
+  service/           launchd plist + service lifecycle helpers
 SPEC.md              Knowledge Base (this file)
 AGENTS.md            Agent rules
 README.md            User-facing docs

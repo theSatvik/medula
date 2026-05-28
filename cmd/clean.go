@@ -4,13 +4,13 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 var cleanCmd = &cobra.Command{
 	Use:     "clean",
 	Short:   "Wipe all sessions from the queue",
-	GroupID: "lifecycle",
+	GroupID: "admin",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := session.NewStore(session.DefaultDBPath())
 		if err != nil {

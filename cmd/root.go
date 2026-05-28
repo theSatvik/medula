@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 var rootCmd = &cobra.Command{
@@ -14,12 +14,16 @@ var rootCmd = &cobra.Command{
 	Short: "Medula — persistent session queue for AI assistants",
 	Long: `Persistent session queue for AI assistants. Keeps your Mac awake.
 
-  medula start [-w claude]     Start the daemon (keeper + workers + health)
-  medula stop                  Stop the daemon
-  medula setup                 One-time setup (hotkey, service)
-  medula recover               Reset orphaned sessions after a crash
-  medula clean                 Wipe all sessions
-  medula                       Show queue summary`,
+Main flow:
+  medula setup      Install capture/hotkey helpers
+  medula start      Start workers and keep Mac awake
+  medula stop       Stop Medula
+  medula status     Show status
+  medula queue      Show queued work
+  medula watch      Live queue dashboard
+
+Hotkey flow:
+  Press Cmd+Option+M to capture the current prompt and queue it.`,
 
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := session.NewStore(session.DefaultDBPath())
@@ -82,7 +86,7 @@ var rootCmd = &cobra.Command{
 			}
 		} else {
 			fmt.Println("  Queue is empty.")
-			fmt.Println("  Add a session: medula session create \"your prompt\"")
+			fmt.Println("  Press Cmd+Option+M to capture a prompt.")
 		}
 		return nil
 	},
@@ -96,9 +100,8 @@ func Execute() {
 }
 
 func init() {
-	rootCmd.AddGroup(&cobra.Group{ID: "lifecycle", Title: "Lifecycle Commands"})
-	rootCmd.AddGroup(&cobra.Group{ID: "sessions", Title: "Session Commands"})
-	rootCmd.AddGroup(&cobra.Group{ID: "config", Title: "Configuration"})
+	rootCmd.AddGroup(&cobra.Group{ID: "main", Title: "Main Flow"})
+	rootCmd.AddGroup(&cobra.Group{ID: "admin", Title: "Maintenance"})
 }
 
 func min(a, b int) int {

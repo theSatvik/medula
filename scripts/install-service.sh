@@ -119,7 +119,7 @@ cat > "$WORKFLOW_CONTENTS/document.wflow" <<'WFEOF'
 				<dict>
 					<key>COMMAND_STRING</key>
 					<string>export PATH="$HOME/go/bin:/usr/local/bin:$PATH"
-medula capture</string>
+medula capture --clear</string>
 					<key>inputMethod</key>
 					<integer>0</integer>
 					<key>outputMethod</key>

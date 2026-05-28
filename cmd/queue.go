@@ -8,15 +8,16 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/config"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 var queueCmd = &cobra.Command{
 	Use:     "queue",
-	Short:   "Manage the session queue (aliases for session commands)",
-	GroupID: "sessions",
+	Short:   "Show queued work",
+	GroupID: "main",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return cmd.Help()
+		return queueListCmd.RunE(cmd, args)
 	},
 }
 
@@ -48,7 +49,11 @@ var queueAddCmd = &cobra.Command{
 			return fmt.Errorf("open store: %w", err)
 		}
 		defer store.Close()
-		sess, err := store.CreateNotify(prompt, "")
+		cfg, err := config.Load()
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		sess, _, err := store.EnqueueNotify(prompt, cfg.App)
 		if err != nil {
 			return fmt.Errorf("create: %w", err)
 		}
@@ -276,7 +281,18 @@ var queueShowCmd = &cobra.Command{
 func init() {
 	queuePauseCmd.Flags().StringP("app", "a", "", "App name (required)")
 	queueResumeCmd.Flags().StringP("app", "a", "", "App name (required)")
+	queueCmd.Flags().StringP("status", "s", "", "Filter by status")
 	queueListCmd.Flags().StringP("status", "s", "", "Filter by status")
+	queueDoneCmd.Flags().StringP("result", "r", "", "Completion result")
+	queueFailCmd.Flags().StringP("error", "e", "", "Error message")
+
+	queueAddCmd.Hidden = true
+	queueDoneCmd.Hidden = true
+	queueFailCmd.Hidden = true
+	queueRetryCmd.Hidden = true
+	queueNextCmd.Hidden = true
+	queuePauseCmd.Hidden = true
+	queueResumeCmd.Hidden = true
 
 	queueCmd.AddCommand(queueAddCmd)
 	queueCmd.AddCommand(queueDoneCmd)
@@ -289,4 +305,49 @@ func init() {
 	queueCmd.AddCommand(queueShowCmd)
 
 	rootCmd.AddCommand(queueCmd)
+
+	addCmd := *queueAddCmd
+	addCmd.Use = "add [prompt]"
+	addCmd.Aliases = []string{"enqueue"}
+	addCmd.GroupID = "main"
+	addCmd.Hidden = true
+	rootCmd.AddCommand(&addCmd)
+
+	nextCmd := *queueNextCmd
+	nextCmd.Use = "next"
+	nextCmd.GroupID = "main"
+	nextCmd.Hidden = true
+	rootCmd.AddCommand(&nextCmd)
+
+	doneCmd := *queueDoneCmd
+	doneCmd.Use = "done <qid>"
+	doneCmd.Aliases = []string{"complete"}
+	doneCmd.GroupID = "main"
+	doneCmd.Hidden = true
+	rootCmd.AddCommand(&doneCmd)
+
+	failCmd := *queueFailCmd
+	failCmd.Use = "fail <qid>"
+	failCmd.GroupID = "main"
+	failCmd.Hidden = true
+	rootCmd.AddCommand(&failCmd)
+
+	retryCmd := *queueRetryCmd
+	retryCmd.Use = "retry <qid>"
+	retryCmd.GroupID = "main"
+	retryCmd.Hidden = true
+	rootCmd.AddCommand(&retryCmd)
+
+	listCmd := *queueListCmd
+	listCmd.Use = "list"
+	listCmd.Aliases = []string{"ls"}
+	listCmd.GroupID = "main"
+	listCmd.Hidden = true
+	rootCmd.AddCommand(&listCmd)
+
+	showCmd := *queueShowCmd
+	showCmd.Use = "show <qid>"
+	showCmd.GroupID = "main"
+	showCmd.Hidden = true
+	rootCmd.AddCommand(&showCmd)
 }

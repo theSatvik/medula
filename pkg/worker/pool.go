@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/satvikshrivas/medula/pkg/app"
+	"github.com/theSatvik/medula/pkg/app"
 )
 
 type Pool struct {
@@ -16,8 +16,8 @@ type Pool struct {
 	cancels             map[string]context.CancelFunc
 	DefaultCooldown     time.Duration
 	DefaultResponseWait time.Duration
-	DefaultMaxQRetries  int
 	DefaultPromptPrefix string
+	StartupTimeout      time.Duration
 }
 
 func NewPool() *Pool {
@@ -48,12 +48,8 @@ func (p *Pool) Start(appName string) error {
 	if p.DefaultResponseWait > 0 {
 		w.ResponseWait = p.DefaultResponseWait
 	}
-	if p.DefaultMaxQRetries > 0 {
-		w.MaxQuestionRetries = p.DefaultMaxQRetries
-	}
-	if p.DefaultPromptPrefix != "" {
-		w.PromptPrefix = p.DefaultPromptPrefix
-	}
+	w.PromptPrefix = p.DefaultPromptPrefix
+	w.setState(StateStarting)
 
 	p.workers[appName] = w
 	p.cancels[appName] = cancel
@@ -62,23 +58,45 @@ func (p *Pool) Start(appName string) error {
 		log.Printf("[pool] starting worker for %s", appName)
 		w.Start(ctx)
 		p.mu.Lock()
-		delete(p.workers, appName)
-		delete(p.cancels, appName)
+		if p.workers[appName] == w {
+			delete(p.workers, appName)
+			delete(p.cancels, appName)
+		}
 		p.mu.Unlock()
 		log.Printf("[pool] worker for %s stopped", appName)
 	}()
 
-	for w.State() == StateStarting {
-		time.Sleep(50 * time.Millisecond)
+	startupTimeout := p.StartupTimeout
+	if startupTimeout <= 0 {
+		startupTimeout = 5 * time.Second
 	}
-	if w.State() == StateFailed {
-		cancel()
-		delete(p.workers, appName)
-		delete(p.cancels, appName)
-		return fmt.Errorf("worker for %s failed: %w", appName, w.LastError())
-	}
+	startupTimer := time.NewTimer(startupTimeout)
+	defer startupTimer.Stop()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
 
-	return nil
+	for {
+		state := w.State()
+		switch state {
+		case StateStarting:
+		case StateFailed:
+			cancel()
+			delete(p.workers, appName)
+			delete(p.cancels, appName)
+			return fmt.Errorf("worker for %s failed: %w", appName, w.LastError())
+		default:
+			return nil
+		}
+
+		select {
+		case <-startupTimer.C:
+			cancel()
+			delete(p.workers, appName)
+			delete(p.cancels, appName)
+			return fmt.Errorf("worker for %s did not initialize within %s", appName, startupTimeout)
+		case <-ticker.C:
+		}
+	}
 }
 
 func (p *Pool) Stop(appName string) error {

@@ -1,114 +1,84 @@
 # Medula
 
-**Persistent session queue for AI assistants.** Keeps your Mac awake, stores prompts, hands them out one at a time.
+**Persistent session queue for AI assistants on macOS.** Medula keeps your Mac awake, stores prompts in a durable local queue, and lets assistants or desktop workers process them one at a time.
+
+Medula is not an AI client. It never calls model APIs, never stores API keys, and never knows which model is doing the work.
+
+## Quick Start
 
 ```bash
-medula start                          # daemon mode (keeper + health)
-medula session create "refactor auth"  # returns QID: a3f8c2
-medula session next                    # assistant pulls next task
-medula session complete a3f8c2 -r done # report back
-medula stop                           # release wake lock
-```
-
-## How It Works
-
-Medula is a tool **for** AI assistants, not an AI client itself. It never stores API keys, never calls a model, and doesn't know what runs your tasks.
-
-```
-User → hotkey → assistant creates session → Medula stores in Bolt DB
-                                            ↓
-Assistant is free → pulls next → runs AI work → reports result
-```
-
-### Session Lifecycle
-
-```
-create → pending → next → claimed → complete → done
-                                   → fail → retry (5m / 15m / 45m / ...) → pending
-```
-
-## Install
-
-```bash
-git clone https://github.com/satvikshrivas/medula
+git clone https://github.com/theSatvik/medula
 cd medula
-go build -o medula .
+npm link
+
+medula setup
+medula start --watch
+medula status
+medula stop
 ```
 
-Requires Go 1.22+ and macOS (for `caffeinate`).
+`npm link` installs a local developer shim. The actual CLI is still Go; the shim builds the local binary when needed and then runs it.
+If setup is missing, `medula start` will offer to run the one-time setup before starting the daemon.
+
+## What It Does
+
+- Stores sessions in Bolt DB at `~/.config/medula/medula.db`
+- Creates short 6-character QIDs for human-friendly tracking
+- Captures prompts with a macOS hotkey
+- Avoids duplicate active prompts for the same app
+- Shows a live terminal dashboard with counts and pending messages
+- Feeds queued prompts into supported desktop AI apps
+- Retries rate-limited work when the reset time expires
+- Reads visible rate-limit reset text from the app even without the optional proxy
+- Keeps macOS awake with `caffeinate`
+
+## Daily Flow
+
+1. Run `medula setup` once.
+2. Run `medula start --watch`. If setup is missing, start will offer to run it.
+3. Type a prompt in an AI app.
+4. Press Cmd+Option+M to queue it and clear the source input.
+5. Leave the dashboard with Ctrl+C; Medula keeps running.
+
+## Desktop Automation
+
+The repository also includes macOS automation for desktop AI apps:
+
+- `medula setup` installs capture helpers and checks permissions
+- `medula capture` copies selected text from the frontmost app into the queue
+- `medula capture --clear` also clears the source input after queueing
+- `medula start --worker claude` runs a worker that injects queued prompts into Claude Desktop
+
+Desktop automation depends on macOS Accessibility, clipboard, and app focus behavior, so the persistent queue is the most reliable core and the worker layer is intentionally isolated.
 
 ## Commands
 
-### Lifecycle
-| Command | What it does |
-|---------|-------------|
-| `start` | Daemon: keeps Mac awake, monitors health |
-| `stop` | Stop daemon, release wake lock |
-| `recover` | Reset orphaned sessions after a crash |
-| `clean` | Wipe all sessions |
-| `status` | Show daemon + CPU/Mem/Disk health |
-| `version` | Print version |
+| Command | Purpose |
+| --- | --- |
+| `medula setup` | Install capture and hotkey helpers |
+| `medula start` | Start daemon, keeper, health monitor, and workers |
+| `medula start --watch` | Start daemon and show the live queue dashboard |
+| `medula stop` | Stop daemon and release wake lock |
+| `medula status` | Show daemon and system health |
+| `medula watch` | Show the live queue dashboard |
+| `medula queue` | Show queued work |
+| `medula queue show <qid>` | Show one queued item |
+| `medula config show` | Show paths and default app |
+| `medula config set app <name>` | Set default assistant app |
+| `medula recover` | Reset orphaned claimed sessions after a crash |
+| `medula clean` | Wipe all sessions |
+| `medula doctor` | Run local diagnostics |
 
-### Sessions
-| Command | What it does |
-|---------|-------------|
-| `session create <prompt>` | Create session, returns 6-char QID |
-| `session next` | Claim next pending session |
-| `session complete <qid> -r "..."` | Mark completed |
-| `session fail <qid> -e "..."` | Mark failed |
-| `session retry <qid>` | Retry with exponential backoff |
-| `session list` | List all sessions |
-| `session show <qid>` | Show session details |
-
-### Config
-| Command | What it does |
-|---------|-------------|
-| `config show` | Show config |
-| `config set app <name>` | Set default assistant name |
-
-## Configuration
-
-`~/.config/medula/config.json`:
-```json
-{ "app": "codex" }
-```
-
-## Persistence
-
-Bolt DB at `~/.config/medula/medula.db`. Survives reboots, crashes, everything.
-
-## Integration
-
-### Codex / Claude Code / Claude Desktop / Open Code
+## Development
 
 ```bash
-# User types a prompt and hits a hotkey → assistant runs:
-medula session create "translate this to french"
-
-# Assistant is free → pulls work:
-medula session next
-
-# Assistant completes the work:
-medula session complete <qid> --result "Voici la traduction..."
+npm link
+go build ./...
+go vet ./...
+go test ./...
 ```
 
-No SDK, no library, no API keys. Just shell commands.
-
-## Architecture
-
-```
-┌──────────────────┐   CLI commands    ┌──────────────────────┐
-│  AI Assistant     │ ──────────────►  │       Medula          │
-│  (owns API keys)  │ ◄──────────────  │  ┌──────────────────┐│
-│                   │   QID + result   │  │  Bolt DB Session  ││
-└──────────────────┘                   │  │  Store            ││
-                                       │  ├──────────────────┤│
-                                       │  │  Keeper (awake)  ││
-                                       │  ├──────────────────┤│
-                                       │  │  Health Monitor  ││
-                                       │  └──────────────────┘│
-                                       └──────────────────────┘
-```
+Read `SPEC.md` first when changing behavior. `REVIEW.md` contains the current repository audit and cleanup notes. See `docs/SERVICE.md` for launchd service behavior.
 
 ## License
 

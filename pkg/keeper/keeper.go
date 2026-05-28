@@ -56,3 +56,12 @@ func (k *Keeper) IsRunning() bool {
 	defer k.mu.Unlock()
 	return k.running
 }
+
+func (k *Keeper) PID() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.running || k.cmd == nil || k.cmd.Process == nil {
+		return 0
+	}
+	return k.cmd.Process.Pid
+}

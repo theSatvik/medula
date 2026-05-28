@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/satvikshrivas/medula/pkg/mac"
+	"github.com/theSatvik/medula/pkg/mac"
 )
 
 type CodexDesktop struct{}
 
-func (c *CodexDesktop) Name() string    { return "codex" }
+func (c *CodexDesktop) Name() string     { return "codex" }
 func (c *CodexDesktop) BundleID() string { return "com.openai.codex" }
 
 func (c *CodexDesktop) Detect(ctx context.Context) (AppStatus, error) {
@@ -36,7 +36,7 @@ func (c *CodexDesktop) Inject(ctx context.Context, prompt string) error {
 	if err != nil {
 		return transientErr("inject", c.Name(), fmt.Errorf("save clipboard: %w", err))
 	}
-	defer mac.RestoreWithTimeout(clip, 2*time.Second)
+	defer mac.RestoreWithTimeoutIfCurrent(clip, prompt, 2*time.Second)
 
 	if err := mac.WriteClipboard(prompt); err != nil {
 		return transientErr("inject", c.Name(), fmt.Errorf("write clipboard: %w", err))

@@ -1,6 +1,6 @@
 package main
 
-import "github.com/satvikshrivas/medula/cmd"
+import "github.com/theSatvik/medula/cmd"
 
 func main() {
 	cmd.Execute()

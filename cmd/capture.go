@@ -1,41 +1,46 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/spf13/cobra"
-	"github.com/satvikshrivas/medula/pkg/session"
+	"github.com/theSatvik/medula/pkg/session"
 )
 
 var capApp string
+var capClear bool
 
 var captureCmd = &cobra.Command{
-	Use:   "capture",
-	Short: "Capture text from current app and queue it",
+	Use:     "capture",
+	Short:   "Capture text from current app and queue it",
+	GroupID: "main",
 	Long: `Captures text from the frontmost app and queues it.
 App is auto-detected — prompts go to that app's queue.
 
   medula capture                    (auto-detect app)
   medula capture --app codex        (override)
+  medula capture --clear            (queue, then clear the source input)
 
 Press Cmd+Option+M to capture from any app via hotkey.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-	appName := capApp
-	bundleID := ""
-	if appName == "" {
-		appName, _ = detectApp()
-	} else {
-		bundleID = appBundleID(appName)
-	}
+		appName := capApp
+		bundleID := ""
+		if appName == "" {
+			appName, _ = detectApp()
+		} else {
+			bundleID = appBundleID(appName)
+		}
 
-	if appName == "" {
-		return fmt.Errorf("could not detect frontmost app")
-	}
+		if appName == "" {
+			return fmt.Errorf("could not detect frontmost app")
+		}
 
-	text, err := captureText(bundleID)
+		text, err := captureText(bundleID, capClear)
 		if err != nil {
 			return fmt.Errorf("capture: %w", err)
 		}
@@ -46,9 +51,15 @@ Press Cmd+Option+M to capture from any app via hotkey.`,
 		}
 		defer store.Close()
 
-		sess, err := store.CreateNotify(text, appName)
+		sess, created, err := store.EnqueueNotify(text, appName)
 		if err != nil {
 			return fmt.Errorf("create: %w", err)
+		}
+		if !created {
+			fmt.Printf("↺ already queued %s → %s (%d chars)\n", sess.QID, appName, len(text))
+			exec.Command("osascript", "-e",
+				fmt.Sprintf(`display notification "%s already queued for %s" with title "Medula"`, sess.QID, appName)).Run()
+			return nil
 		}
 		fmt.Printf("✓ queued %s → %s (%d chars)\n", sess.QID, appName, len(text))
 		exec.Command("osascript", "-e",
@@ -115,7 +126,15 @@ func appBundleID(app string) string {
 	}
 }
 
-func captureText(bundleID string) (string, error) {
+func captureText(bundleID string, clearSource bool) (string, error) {
+	originalClipboard, _ := exec.Command("pbpaste").Output()
+	var capturedClipboard []byte
+	defer func() {
+		if capturedClipboard != nil {
+			restoreClipboardIfCurrent(originalClipboard, capturedClipboard)
+		}
+	}()
+
 	script := ""
 	if bundleID != "" {
 		script = fmt.Sprintf(`
@@ -149,13 +168,39 @@ end tell
 	if err != nil {
 		return "", fmt.Errorf("read clipboard: %w", err)
 	}
+	capturedClipboard = append([]byte(nil), out...)
 
 	text := strings.TrimSpace(sanitizeText(string(out)))
 	if text == "" {
 		return "", fmt.Errorf("no text found — type in the app first, then run capture")
 	}
 
+	if clearSource {
+		if err := clearCapturedInput(); err != nil {
+			return "", fmt.Errorf("clear source input: %w", err)
+		}
+	}
+
 	return text, nil
+}
+
+func clearCapturedInput() error {
+	time.Sleep(50 * time.Millisecond)
+	return exec.Command("osascript", "-e", `
+tell application "System Events"
+	key code 51
+end tell
+`).Run()
+}
+
+func restoreClipboardIfCurrent(original, expected []byte) {
+	current, err := exec.Command("pbpaste").Output()
+	if err != nil || !bytes.Equal(current, expected) {
+		return
+	}
+	cmd := exec.Command("pbcopy")
+	cmd.Stdin = bytes.NewReader(original)
+	cmd.Run()
 }
 
 func sanitizeText(s string) string {
@@ -169,5 +214,6 @@ func sanitizeText(s string) string {
 
 func init() {
 	captureCmd.Flags().StringVarP(&capApp, "app", "a", "", "Override auto-detected app")
+	captureCmd.Flags().BoolVar(&capClear, "clear", false, "Clear the source input after queueing")
 	rootCmd.AddCommand(captureCmd)
 }

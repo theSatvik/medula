@@ -1,0 +1,15 @@
+{
+  "name": "medula",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "bin": {
+    "medula": "bin/medula"
+  },
+  "scripts": {
+    "build": "go build -o medula .",
+    "test": "go test ./...",
+    "vet": "go vet ./...",
+    "link": "npm link"
+  }
+}
